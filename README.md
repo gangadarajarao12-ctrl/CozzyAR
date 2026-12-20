@@ -56,8 +56,9 @@ The self-test sends a synthetic image over TLS loopback and checks rejection of 
 
 Open CozzyAR.xcodeproj in Xcode with an iOS 17+ SDK. Choose your personal team to run on a phone. The app uses Apple frameworks and includes its Metal source as a resource. If source files change, regenerate the project with `python3 Tools/project.py`.
 
-On macOS run `bash Tools/build.sh` to test the Swift logic and package build/CozzyAR.ipa. Run `bash Tools/simulator.sh` for the landscape and stereo smoke checks. The GitHub workflow is manual only. It uses one standard macOS runner with a nine-minute timeout. Verify your remaining included GitHub usage and make sure paid overage is disabled before rerunning. Build artifacts expire after one day.
+On macOS run `bash Tools/build.sh` to test the Swift logic and package build/CozzyAR.ipa. Run `bash Tools/simulator.sh` for the landscape and stereo smoke checks. The GitHub workflow is manual only. It uses one standard macOS runner with a sixteen-minute timeout. Verify your remaining included GitHub usage and make sure paid overage is disabled before rerunning. Build artifacts expire after one day.
 
 ## Scope
 
 The lounge is an original equirectangular environment. The movable screen and information panel are stereo surfaces. Repositioning uses the head-directed reticle. Room uses ARKit tracking with optional mesh and depth collection, without a reconstructed stereoscopic view or persistent room map. A phone headset lacks dedicated tracked controllers and eye cameras. The simulator cannot establish real optical alignment, hand accuracy, camera latency, thermal behavior, PC game performance, or signing compatibility.
+

@@ -119,7 +119,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         streaming = live
         grid = test
         clock = !live && !cinema.loaded && !grid
-        widget = SIMD2(clock ? 0 : 0.67,0.06)
+        widget = SIMD2(clock ? 0 : 0.67,0.19)
         screen = SIMD2(0,0.055)
         moving = false
         dock = true
@@ -164,7 +164,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         tracking.center()
         pointer = .zero
         screen = SIMD2(0,0.055)
-        widget = SIMD2(cinema.loaded || streaming ? 0.67 : 0,0.06)
+        widget = SIMD2(cinema.loaded || streaming ? 0.67 : 0,0.19)
         moving = false
         dock = true
         focused = nil

@@ -127,7 +127,7 @@ struct Launch:View {
                         launchItem("PC screen","display") { sheet = .desktop }
                         launchItem("Headset","slider.horizontal.3") { sheet = .optics }
                     }
-                }.buttonStyle(.plain).padding(.horizontal,max(geo.safeAreaInsets.leading+16,46)).padding(.vertical,24)
+                }.buttonStyle(.plain).padding(.horizontal,max(geo.safeAreaInsets.leading+16,64)).padding(.vertical,24)
             }.frame(width:geo.size.width,height:geo.size.height)
         }.ignoresSafeArea()
         .sheet(item:$sheet,onDismiss:{
