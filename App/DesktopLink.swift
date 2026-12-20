@@ -1,4 +1,5 @@
 import UIKit
+import AVFoundation
 import CryptoKit
 import Security
 
@@ -8,6 +9,9 @@ final class DesktopLink: NSObject, URLSessionDelegate, @unchecked Sendable {
     private var task: URLSessionWebSocketTask?
     private var pin = ""
     private var pending: UIImage?
+    private var audio: DesktopAudio?
+    var audioPlaying: Bool { audio?.engine.isRunning == true }
+    private var soundError = false
     var aspect:Float = 16.0/9
     var last = 0.0
     private var failure: ((String) -> Void)?
@@ -57,6 +61,18 @@ final class DesktopLink: NSObject, URLSessionDelegate, @unchecked Sendable {
         ws.receive { [weak self,weak ws] result in
             DispatchQueue.main.async {
                 guard let self,let ws,self.task === ws else { return }
+                if case .success(.data(let packet)) = result, let frames = AudioPacket.frames(packet) {
+                    if !self.soundError {
+                        do {
+                            if self.audio == nil {
+                                self.audio = try DesktopAudio(rate:packet.starts(with:AudioPacket.cd) ? 44100 : 48000)
+                            }
+                            self.audio?.enqueue(packet,frames:frames)
+                        } catch { self.soundError = true }
+                    }
+                    self.receive(ws)
+                    return
+                }
                 guard case .success(.data(let d)) = result, let image = UIImage(data:d) else {
                     self.failure?("PC stream closed. Check the pairing line and restart the companion.")
                     return
@@ -77,5 +93,42 @@ final class DesktopLink: NSObject, URLSessionDelegate, @unchecked Sendable {
         failure = nil
         pin = ""
         pending = nil
+        audio?.stop()
+        audio = nil
+        soundError = false
     }
+}
+
+private final class DesktopAudio {
+    let engine = AVAudioEngine()
+    let node = AVAudioPlayerNode()
+    let format: AVAudioFormat
+    var queued = 0
+    init(rate:Double) throws {
+        guard let f = AVAudioFormat(standardFormatWithSampleRate:rate,channels:2) else {
+            throw RenderError(message:"Audio format unavailable.")
+        }
+        format = f
+        engine.attach(node)
+        engine.connect(node,to:engine.mainMixerNode,format:f)
+        try engine.start()
+    }
+    func enqueue(_ packet:Data, frames:Int) {
+        guard queued < 6, let buffer = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(frames)),
+              let channels = buffer.floatChannelData else { return }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        packet.withUnsafeBytes { (data:UnsafeRawBufferPointer) in
+            for i in 0..<frames {
+                let j = 4+i*4
+                channels[0][i] = Float(data.loadUnaligned(fromByteOffset:j,as:Int16.self))/32768
+                channels[1][i] = Float(data.loadUnaligned(fromByteOffset:j+2,as:Int16.self))/32768
+            }
+        }
+        queued += 1
+        node.scheduleBuffer(buffer,completionCallbackType:.dataPlayedBack) { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.queued -= 1 }
+        }
+        if !node.isPlaying && queued >= 2 { node.play() }
+    }
+    func stop() { node.stop(); engine.stop() }
 }

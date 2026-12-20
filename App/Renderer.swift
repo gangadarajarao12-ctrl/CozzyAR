@@ -36,7 +36,7 @@ final class Renderer {
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
         pipeline = try device.makeRenderPipelineState(descriptor:desc)
         let sky = try MTKTextureLoader(device:device).newTexture(cgImage:image,options:[.SRGB:false])
-        textures = Array(repeating:sky,count:9)
+        textures = Array(repeating:sky,count:13)
         guard CVMetalTextureCacheCreate(nil,nil,device,nil,&cache) == kCVReturnSuccess else {
             throw RenderError(message:"Video texture cache unavailable.")
         }
@@ -46,7 +46,7 @@ final class Renderer {
         }
     }
     func reset() {
-        for i in 1...8 { textures[i] = textures[0] }
+        for i in 1...12 { textures[i] = textures[0] }
         filmRef = nil
         refs.removeAll()
         if let cache { CVMetalTextureCacheFlush(cache,0) }

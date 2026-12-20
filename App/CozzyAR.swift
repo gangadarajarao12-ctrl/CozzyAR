@@ -38,6 +38,29 @@ struct CozzyARApp: App {
                         }
                         studio.start(test:args.contains("--grid") || args.contains("--offsets"))
                         if args.contains("--apps") { studio.run(.apps) }
+                        if args.contains("--keys") { studio.show(.keyboard); studio.command("A") }
+                        if args.contains("--solids") {
+                            studio.clock = false
+                            studio.show(.solid)
+                            studio.command("Sunset")
+                        }
+                        if args.contains("--play") { studio.clock = false; studio.show(.game) }
+                        if args.contains("--theater") { studio.show(.theater) }
+                        if args.contains("--photo"),let image = Renderer.backdrop {
+                            studio.clock = false
+                            studio.ui.photos = [image,image,image]
+                            studio.show(.gallery)
+                            studio.command("Expand")
+                        }
+                        if args.contains("--ink") {
+                            studio.clock = false
+                            studio.show(.ink)
+                            studio.ui.strokes = [Stroke(color:0,path:(0..<80).map { i in
+                                let x = Float(i)*0.009-0.35
+                                return Point2(x,sin(12*x)*0.14)
+                            })]
+                            studio.ui.redraw = true
+                        }
                     }
                 }
                 #endif
@@ -94,6 +117,7 @@ struct Launch:View {
     @State private var sheet: Menu?
     @State private var pick = false
     @State private var wantsHands = false
+    @State private var wantsApps = false
     @State private var wantsTest = false
     @State private var wantsStream = false
     @State private var accepted = false
@@ -116,7 +140,7 @@ struct Launch:View {
                         Button { sheet = .help } label: { Image(systemName:"questionmark.circle").font(.title2) }.padding(.leading,6)
                     }.font(.subheadline.weight(.medium))
                     Spacer()
-                    Text("03   /   ORBITAL LOUNGE").tracking(2).font(.system(size:11,weight:.bold)).foregroundStyle(ice)
+                    Text("04   /   ORBITAL LOUNGE").tracking(2).font(.system(size:11,weight:.bold)).foregroundStyle(ice)
                     Text("Your private orbit").font(.system(size:min(52,geo.size.height*0.117),weight:.semibold,design:.rounded))
                     HStack(spacing:12) {
                         Button { proceed() } label: {
@@ -125,6 +149,11 @@ struct Launch:View {
                         }
                         Button { sheet = .hands } label: {
                             Label(studio.lens.hands ? "Check hands" : "Hands off",systemImage:"hand.raised.fill")
+                                .font(.headline).padding(.horizontal,18).frame(height:50)
+                                .background(.ultraThinMaterial,in:Capsule())
+                        }
+                        Button { wantsApps = true; proceed() } label: {
+                            Label("Apps",systemImage:"circle.grid.3x3.fill")
                                 .font(.headline).padding(.horizontal,18).frame(height:50)
                                 .background(.ultraThinMaterial,in:Capsule())
                         }
@@ -168,7 +197,7 @@ struct Launch:View {
             #endif
         }
         .alert("Stay seated",isPresented:$consent) {
-            Button("Cancel",role:.cancel) { wantsTest = false; wantsStream = false; wantsHands = false }
+            Button("Cancel",role:.cancel) { wantsTest = false; wantsStream = false; wantsHands = false; wantsApps = false }
             Button("Continue") { accepted = true; proceed() }
         } message: {
             Text("Use a clear seated space. Camera views may lag and lack depth. Stop if uncomfortable. Hold the screen or press Options to exit. Double-tap to recenter.")
@@ -176,7 +205,8 @@ struct Launch:View {
     }
     func proceed() {
         if !wantsHands && !accepted { consent = true; return }
-        studio.start(test:wantsTest,live:wantsStream,check:wantsHands)
+        studio.start(test:wantsTest,live:wantsStream,check:wantsHands,launcher:wantsApps)
+        wantsApps = false
         wantsHands = false
         wantsTest = false
         wantsStream = false
@@ -209,6 +239,7 @@ struct Library:View {
     @ObservedObject var studio:Studio
     @State private var pick = false
     @State private var error = ""
+    @State private var album = false
     @AppStorage("memo") private var memo = ""
     var body:some View {
         SheetBody(title:"Cinema library") {
@@ -220,6 +251,22 @@ struct Library:View {
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.orange) }
             } footer:{ Text("Open a movie first, then optionally choose UTF-8 SRT subtitles. Use Files for downloaded media. The app keeps your playback position.") }
+            Section {
+                Button { album = true } label: {
+                    Label("Choose up to 8 photos or panoramas",systemImage:"photo.stack")
+                }.fileImporter(isPresented:$album,allowedContentTypes:[.image],allowsMultipleSelection:true) { selection in
+                    do { try studio.loadPhotos(selection.get()); error = "" }
+                    catch { self.error = error.localizedDescription }
+                }
+                if studio.photoCount > 0 {
+                    Text("\(studio.photoCount) photos ready  •  Enter orbit or choose Apps → Photos")
+                    Button("Clear photo tray") {
+                        studio.ui.photos = []
+                        studio.photoCount = 0
+                        studio.showAlbum = false
+                    }
+                }
+            } header: { Text("Photo tray") } footer: { Text("Photos stay in memory until cleared or the app closes. Expand wraps a panorama around you.") }
             Picker("Screen format",selection:$studio.format) {
                 ForEach(Format.allCases,id:\.self) { Text($0.rawValue).tag($0) }
             }
@@ -263,7 +310,7 @@ struct Optics:View {
                     studio.lens.stereo = true
                 }
             } header: {
-                Text("IRUSU Monster   •   0.3")
+                Text("IRUSU Monster   •   0.4")
             } footer: {
                 Text("Set lens centers to the distance between the two lenses. Choose Centered if the phone sits in the middle of the holder. The stationary grid has one gold dot per eye. Tap to exit. Stop if you see double or feel strain.")
             }
@@ -315,6 +362,8 @@ struct HandsPanel: View {
     let check: () -> Void
     @Environment(\.openURL) var openURL
     @Environment(\.scenePhase) var phase
+    @AppStorage("useFinger") private var fingers = true
+    @AppStorage("showBones") private var bones = true
     @State private var permission = AVCaptureDevice.authorizationStatus(for:.video)
     var body: some View {
         SheetBody(title:"Hand tracking") {
@@ -333,7 +382,9 @@ struct HandsPanel: View {
                 Text("Take the phone out of the headset. Hold it sideways with the port on the right. Show your whole hand to the back camera in good light. Bring the gold thumb and mint index dots together. Look for Pinch OK, then tap to exit.")
             }
             Section("In the headset") {
-                Text("Uncover the rear camera. Aim the white ring with your head, pinch to select and open your fingers to reset. The dots show your fingertips. The ring shows the target.")
+                Toggle("Point with your index finger",isOn:$fingers)
+                Toggle("Show hand skeleton",isOn:$bones)
+                Text("Uncover the rear camera. Hold up a still open palm for Apps. Make a fist to dismiss. Point at a control, then pinch to select. Hold to drag a window, or pinch twice to focus and restore it. Turn off pointing to aim with your head.")
                 Toggle("Resize with two pinches",isOn:$studio.lens.twoHands).disabled(!studio.lens.hands)
                 Toggle("Select with a 1.5 second gaze",isOn:$studio.lens.dwell)
             }
@@ -351,10 +402,10 @@ struct DesktopPanel:View {
     var body:some View {
         SheetBody(title:"PC screen • experimental") {
             Section("On the same private Wi-Fi") {
-                Text("Start the Cozzy AR companion on your PC. Paste its private pairing line below. Keep your gamepad and headphones connected to Windows for game input and audio.")
+                Text("Start the Cozzy AR companion on Windows. Choose whether to share Windows audio. Paste the private pairing line below. Keep your controller and any call microphone connected to the PC.")
                 SecureField("Pairing line",text:$studio.pairing).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("View desktop",action:open).disabled(studio.pairing.isEmpty)
-                Text("This is a flat, view-only screen. The stream stops when you leave the headset.").font(.footnote)
+                Text("For a floating YouTube screen or a video call, open it on your PC first. This shares the first monitor including notifications. Some content may be blank. The stream ends when you exit.").font(.footnote)
             }
         }
     }
@@ -363,11 +414,17 @@ struct DesktopPanel:View {
 struct HelpPanel:View {
     var body:some View {
         SheetBody(title:"Quick guide") {
-            Text("Use landscape with the charging port to your right. Look at a control and pinch thumb to index finger, or tap anywhere. A green ring means a hand is visible.")
-            Text("Apps opens shortcuts. Anime opens Crunchyroll. Remove the phone to use websites and pick files. In a movie, use Layout → Apps. Check hands runs a handheld camera test.")
+            Text("Keep the charging port on your right. Hold a still open palm for Apps. Point your index finger and pinch to select. Close your fist to hide controls. Grab a panel to drag and release to place. Double-pinch to bring it forward or send it back.")
+            Text("Apps → Cinema blends the room and sunset. Keys edits your floating note. Draw with a held pinch. Play switches between pointing and pinch games. More → Reset restores window positions. Anime opens Crunchyroll. Use the phone outside the headset for websites and file selection.")
             Text("Tap away from the dock to hide or reveal it. Double-tap to recenter. Hold the screen to exit. Move follows your aim until you tap again. It moves the clock when visible, otherwise the movie.")
-            Text("DualShock 4 • left stick aims, × selects, ○ toggles the dock, △ recenters, □ plays or pauses, L1 and R1 resize. Options exits.")
+            Text("DualShock 4 • D-pad up opens Apps. Left and right adjust immersion. Left stick aims, × selects or toggles ink, ○ closes tools, △ recenters, □ plays or pauses. L1 and R1 resize. Options exits.")
             Text("Stay seated. Take off the headset before walking or using the Library, Web or PC setup screens. Stop if you feel dizzy or see double.")
+            DisclosureGroup("Credits") {
+                if let file = Bundle.main.url(forResource:"Credits",withExtension:"txt"),
+                   let notice = try? String(contentsOf:file,encoding:.utf8) {
+                    Text(notice).font(.footnote)
+                }
+            }
         }
     }
 }
@@ -409,7 +466,7 @@ struct Browser:View {
                 }
                 Button("Done") { dismiss() }
             }.padding(.horizontal)
-            Text(note.isEmpty ? "Handheld browser • Pin still saves a static page view. Protected video may be blank." : note).font(.caption)
+            Text(note.isEmpty ? "Handheld web • Pin still saves a picture. For floating video, use PC screen. Protected video may be blank." : note).font(.caption)
             if empty {
                 Spacer()
                 Text("Enter a website or choose a shortcut").font(.headline)

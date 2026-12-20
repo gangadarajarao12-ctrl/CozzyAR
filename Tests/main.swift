@@ -96,3 +96,55 @@ let calibration = SIMD4<Float>(0.7,1.2,0.49,0.52)
 let tip = fingertipRay(SIMD2(0.56,0.72),calibration)
 precondition(simd_distance(tip,SIMD2(0.1,0.2))<0.0001)
 print("PASS level horizon, yaw recenter, position recovery, grab offset, fingertip projection")
+
+var sample = HandSample(joints:Array(repeating:nil,count:21),gap:0.8)
+sample.joints[0] = .zero
+sample.joints[9] = Point2(0,0.10)
+for i in [8,12,16,20] {
+    sample.joints[i-2] = Point2(0,0.15)
+    sample.joints[i] = Point2(0,0.20)
+}
+precondition(sample.sign == .palm)
+var poseHold = PoseHold()
+for i in 0...5 { precondition(poseHold.update(sample.sign,point:.zero,now:Double(i)/10) == nil) }
+precondition(poseHold.update(sample.sign,point:.zero,now:0.61) == .palm)
+precondition(poseHold.update(sample.sign,point:.zero,now:0.73) == nil)
+for i in [8,12,16,20] { sample.joints[i] = Point2(0,0.09) }
+precondition(sample.sign == .fist)
+for i in 0...3 { precondition(poseHold.update(sample.sign,point:.zero,now:1+Double(i)/10) == nil) }
+precondition(poseHold.update(sample.sign,point:.zero,now:1.45) == .fist)
+sample.joints[0] = nil
+precondition(sample.sign == .neutral)
+for mode: Surface in [.ring,.more,.keyboard,.gallery,.solid,.ink,.theater,.game] {
+    for numbers in [true,false] {
+        let keys = Pads.items(mode,numbers:numbers)
+        precondition(!keys.isEmpty)
+        for key in keys {
+            precondition(keys.filter { $0.contains(key.center) }.count == 1)
+            precondition(simd_length(key.center) < 0.56)
+        }
+    }
+}
+var room = Placement()
+room.centers[.photo] = Point2(-0.25,0.20)
+room.resize(.photo,by:5)
+room.resize(.time,by:0.1)
+let saved = try JSONEncoder().encode(room)
+let recalled = try JSONDecoder().decode(Placement.self,from:saved)
+precondition(recalled.centers == room.centers && recalled.sizes[.photo] == 1.85 && recalled.sizes[.time] == 0.45)
+var game = StarRound()
+game.restart(10)
+game.update(10.3)
+game.score(game.target,at:10.3)
+precondition(game.points == 1)
+game.update(41)
+game.score(game.target,at:41)
+precondition(game.remaining == 0 && game.points == 1)
+game.restart(45,change:true)
+game.update(47)
+precondition(game.beat && game.misses == 1 && game.points == 0)
+precondition(AudioPacket.frames(AudioPacket.tag + Data(count:3840)) == 960)
+precondition(AudioPacket.frames(AudioPacket.cd + Data(count:3528)) == 882)
+precondition(AudioPacket.frames(AudioPacket.tag + Data(count:1)) == nil)
+precondition(AudioPacket.frames(Data(count:3844)) == nil)
+print("PASS palm, fist, missing joints, launcher, tool controls, keyboard, window storage, games and PCM")

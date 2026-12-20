@@ -13,7 +13,12 @@ final class Tracking: NSObject, ARSessionDelegate {
     var lightweight = true
     var stationary = false
     private var position = RoomPosition()
-    var tips: SIMD4<Float>?
+    var samples: [HandSample] = []
+    var tips: SIMD4<Float>? { samples.first?.tips }
+    private var poseHold = PoseHold()
+    var signalPose: ((PoseSign)->Void)?
+    var pairing = false
+    var usablePinch: Bool { hand.closed && CACurrentMediaTime() > suppressUntil }
     var pinched: Bool { hand.closed }
     var lastScan: TimeInterval = 0
     var visionError = false
@@ -66,7 +71,9 @@ final class Tracking: NSObject, ARSessionDelegate {
         ready = false
         scanning = false
         hasDepth = false
-        tips = nil
+        samples = []
+        poseHold = PoseHold()
+        pairing = false
         lastScan = 0
         visionError = false
         lastHand = 0
@@ -119,20 +126,34 @@ final class Tracking: NSObject, ARSessionDelegate {
         let calibration = Self.intrinsics(frame)
         visionQueue.async { [weak self] in
             let detection = try? Self.detect(image,allowPair,calibration)
-            let signal = detection?.gap, pair = detection?.pair
+            let pair = detection?.pair
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
                 guard self.generation == run, CACurrentMediaTime()-captured < 0.25 else { return }
                 self.visionError = detection == nil
                 self.lastScan = captured
-                if let tips = detection?.tips {
-                    self.tips = tips
-                    self.lastHand = captured
+                var readings = detection?.hands ?? []
+                if readings.count == 2, let prev = self.samples.first?.joints[0] {
+                    if let a = readings[0].joints[0], let b = readings[1].joints[0],
+                       simd_distance(prev,b) < simd_distance(prev,a) { readings.reverse() }
+                }
+                self.samples = readings
+                self.pairing = pair != nil
+                let primary = readings.first
+                if primary != nil { self.lastHand = captured }
+                let signal = primary?.gap
+                let sign = primary?.sign ?? .neutral
+                if let held = self.poseHold.update(sign,point:primary?.joints[9] ?? .zero,now:captured) {
+                    self.signalPose?(held)
+                }
+                if sign == .fist {
+                    _ = self.hand.sample(nil)
+                    return
                 }
                 let factor = self.spread.ratio(pair)
                 if pair != nil {
-                    _ = self.hand.sample(nil)
+                    _ = self.hand.sample(1)
                     self.suppressUntil = CACurrentMediaTime()+0.45
                     self.zoom?(factor)
                 }
@@ -148,12 +169,12 @@ final class Tracking: NSObject, ARSessionDelegate {
         return SIMD4(k[0].x/w,k[1].y/h,k[2].x/w,k[2].y/h)
     }
     static func detect(_ image: CVPixelBuffer,_ two:Bool,_ k:SIMD4<Float>) throws
-        -> (gap:Float?,pair:Float?,tips:SIMD4<Float>?) {
+        -> (hands:[HandSample],pair:Float?) {
         let req = VNDetectHumanHandPoseRequest()
         req.maximumHandCount = two ? 2 : 1
         let handler = VNImageRequestHandler(cvPixelBuffer:image,orientation:.up,options:[:])
         try handler.perform([req])
-        guard let hands = req.results else { return (nil,nil,nil) }
+        guard let hands = req.results else { return ([],nil) }
         let aspect = Float(CVPixelBufferGetWidth(image))/Float(CVPixelBufferGetHeight(image))
         func length(_ f: VNRecognizedPoint,_ g: VNRecognizedPoint) -> Float {
             hypot(Float(f.location.x-g.location.x)*aspect,Float(f.location.y-g.location.y))
@@ -161,20 +182,30 @@ final class Tracking: NSObject, ARSessionDelegate {
         func ray(_ point: VNRecognizedPoint) -> SIMD2<Float> {
             fingertipRay(SIMD2(Float(point.location.x),Float(point.location.y)),k)
         }
-        let points = hands.compactMap { obs -> (Float,VNRecognizedPoint,SIMD4<Float>)? in
+        let names: [VNHumanHandPoseObservation.JointName] = [
+            .wrist,.thumbCMC,.thumbMP,.thumbIP,.thumbTip,
+            .indexMCP,.indexPIP,.indexDIP,.indexTip,.middleMCP,.middlePIP,.middleDIP,.middleTip,
+            .ringMCP,.ringPIP,.ringDIP,.ringTip,.littleMCP,.littlePIP,.littleDIP,.littleTip]
+        let points = hands.compactMap { obs -> HandSample? in
             guard let pts = try? obs.recognizedPoints(.all),
-              let a = pts[.thumbTip], let b = pts[.indexTip],
-              let c = pts[.wrist], let d = pts[.indexMCP],
-              [a,b,c,d].allSatisfy({ $0.confidence > 0.42 }) else { return nil }
+                  let c = pts[.wrist], let d = pts[.indexMCP], c.confidence > 0.35, d.confidence > 0.35 else { return nil }
             let span = length(c,d)
             guard span > 0.045 else { return nil }
-            let thumb = ray(a), index = ray(b)
-            return (length(a,b)/span,b,SIMD4(thumb.x,thumb.y,index.x,index.y))
+            let joints = names.map { name -> Point2? in
+                guard let point = pts[name], point.confidence > 0.30 else { return nil }
+                return ray(point)
+            }
+            var gap: Float?
+            if let a = pts[.thumbTip], let b = pts[.indexTip], min(a.confidence,b.confidence) > 0.42 {
+                gap = length(a,b)/span
+            }
+            return HandSample(joints:joints,gap:gap)
         }
-        if points.count == 2 && points.allSatisfy({ $0.0 < 0.39 }) {
-            return (points[0].0,length(points[0].1,points[1].1),points[0].2)
+        if points.count == 2 && points.allSatisfy({ ($0.gap ?? 1) < 0.39 && $0.sign != .fist }),
+           let a = points[0].joints[8], let b = points[1].joints[8] {
+            return (points,simd_distance(a,b))
         }
-        return (points.first?.0,nil,points.first?.2)
+        return (points,nil)
     }
     func sessionWasInterrupted(_ session: ARSession) { interruption?() }
     func session(_ session: ARSession, didFailWithError error: Error) { interruption?() }

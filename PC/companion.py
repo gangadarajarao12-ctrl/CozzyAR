@@ -1,4 +1,5 @@
 """Foreground, view-only, one-client desktop preview for Cozzy AR."""
+import queue, struct
 import argparse, datetime as dt, io, ipaddress, secrets, ssl, tempfile, threading, time
 from pathlib import Path
 from cryptography import x509
@@ -34,7 +35,50 @@ def jpg(image):
     image.save(out,"JPEG",quality=76)
     return out.getvalue()
 
-def receiver(token, stop, test=False):
+def audio_frame(raw, rate, channels):
+    if channels < 1 or len(raw) % (2*channels) or rate not in (44100, 48000):
+        raise ValueError("Expected PCM16 output at 44.1 or 48 kHz")
+    if channels != 2:
+        # Mono outputs are duplicated. For surround use the front left and right.
+        raw = b"".join(raw[i:i+4] if channels > 1 else raw[i:i+2]*2
+                       for i in range(0,len(raw),channels*2))
+    return (b"CA04" if rate == 48000 else b"CA44") + raw
+
+
+def share_sound(ws, ended):
+    # Only WASAPI loopback of the default output is eligible. Never fall back to a microphone.
+    import pyaudiowpatch as pa
+    packets = queue.Queue(maxsize=4)
+    try:
+        with pa.PyAudio() as api:
+            device = api.get_default_wasapi_loopback()
+            if not device or not device.get("isLoopbackDevice"):
+                raise RuntimeError("No loopback device")
+            rate, channels = int(device["defaultSampleRate"]), int(device["maxInputChannels"])
+            audio_frame(b"",rate,channels)
+            def capture(raw, frames, timing, status):
+                try:
+                    packets.put_nowait(raw)
+                except queue.Full:
+                    pass
+                return (None, pa.paContinue)
+            with api.open(format=pa.paInt16,channels=channels,rate=rate,input=True,
+                          input_device_index=device["index"],frames_per_buffer=rate//50,
+                          stream_callback=capture):
+                print("Sharing Windows playback sound.")
+                while not ended.is_set():
+                    try:
+                        raw = packets.get(timeout=0.25)
+                    except queue.Empty:
+                        continue
+                    ws.send(audio_frame(raw,rate,channels))
+    except ConnectionClosed:
+        return
+    except Exception as exc:
+        print(f"Windows audio unavailable ({exc}). Video will continue.")
+
+
+def receiver(token, stop, test=False, sound=False):
     busy = threading.Lock()
     def stream(ws):
         try:
@@ -45,10 +89,16 @@ def receiver(token, stop, test=False):
             if not busy.acquire(blocking=False):
                 ws.close(1008,"Already paired")
                 return
+            ended = threading.Event()
+            thread = None
             try:
                 if test:
+                    ws.send(audio_frame(struct.pack("<hh",-1234,1234)*960,48000,2))
                     ws.send(jpg(Image.new("RGB",(1920,1080),"navy")))
                     return
+                if sound:
+                    thread = threading.Thread(target=share_sound,args=(ws,ended),daemon=True)
+                    thread.start()
                 import mss
                 print("Sharing monitor 1. Press Ctrl+C here to stop.")
                 with mss.mss() as screen:
@@ -59,6 +109,8 @@ def receiver(token, stop, test=False):
                         ws.send(jpg(image))
                         stop.wait(max(0,1/24-(time.monotonic()-t)))
             finally:
+                ended.set()
+                if thread: thread.join(1)
                 busy.release()
                 if not test: stop.set()
         except (TimeoutError,ConnectionClosed):
@@ -67,6 +119,8 @@ def receiver(token, stop, test=False):
 
 def selftest():
     from websockets.sync.client import connect
+    assert audio_frame(b"ab",44100,1) == b"CA44abab"
+    assert audio_frame(b"abcdef",48000,3) == b"CA04abcd"
     host = "127.0.0.1"
     tls, pin, pem = context(host)
     client = ssl.create_default_context(cadata=pem.decode())
@@ -83,10 +137,11 @@ def selftest():
                 except ConnectionClosed as e:
                     assert test_token=="wrong" and e.rcvd.code==1008
                 else:
-                    assert test_token==token and Image.open(io.BytesIO(data)).size==(1280,720)
+                    assert test_token==token and data==b"CA04"+struct.pack("<hh",-1234,1234)*960
+                    assert Image.open(io.BytesIO(ws.recv(timeout=3))).size==(1280,720)
         server.shutdown()
         t.join(2)
-    print("PASS TLS loopback, invalid pairing rejected, synthetic 720p frame decoded")
+    print("PASS TLS loopback, invalid pairing rejected, PCM stereo, mono and surround conversion, synthetic 720p frame decoded")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -101,10 +156,11 @@ def main():
         parser.error("Private LAN addresses only")
     print("This shares the entire first monitor, including notifications. Close sensitive windows.")
     if input("Type SHARE to allow one session: ").strip()!="SHARE": return
+    sound = input("Include all Windows output audio and notifications? Type AUDIO or press Enter for silent video: ").strip()=="AUDIO"
     token = secrets.token_urlsafe(24)
     tls,pin,_ = context(str(ip))
     stop = threading.Event()
-    with serve(receiver(token,stop),str(ip),8765,ssl=tls,max_size=256,compression=None,close_timeout=2,
+    with serve(receiver(token,stop,sound=sound),str(ip),8765,ssl=tls,max_size=256,compression=None,close_timeout=2,
                open_timeout=6,origins=[None]) as server:
         print("Private pairing line for your iPhone only. Keep it secret and minimize this window.")
         print(f"{ip}|{pin}|{token}")

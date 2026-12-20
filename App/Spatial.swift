@@ -1,0 +1,187 @@
+import Foundation
+import simd
+
+typealias Point2 = SIMD2<Float>
+enum PoseSign { case neutral, palm, fist }
+struct HandSample {
+    // Wrist followed by thumb, index, middle, ring, little finger (four joints each).
+    var joints: [Point2?]
+    var gap: Float?
+    var sign: PoseSign {
+        guard joints.count == 21, let wrist = joints[0], let root = joints[9] else { return .neutral }
+        let span = simd_distance(wrist,root)
+        guard span > 0.035 else { return .neutral }
+        var extended = 0, bent = 0
+        for i in [8,12,16,20] {
+            guard let tip = joints[i], let joint = joints[i-2] else { continue }
+            let diff = (simd_distance(tip,wrist)-simd_distance(joint,wrist))/span
+            if diff > 0.15 { extended += 1 }
+            if diff < -0.04 { bent += 1 }
+        }
+        if extended == 4 && (gap ?? 0) > 0.70 { return .palm }
+        if bent >= 3 && extended == 0 { return .fist }
+        return .neutral
+    }
+    var tips: SIMD4<Float>? {
+        guard let a = joints[4], let b = joints[8] else { return nil }
+        return SIMD4(a.x,a.y,b.x,b.y)
+    }
+}
+
+struct PoseHold {
+    private var sign = PoseSign.neutral
+    private var from = 0.0, last = -10.0
+    private var sent = false
+    private var origin = Point2.zero
+    mutating func update(_ next: PoseSign, point: Point2, now: Double) -> PoseSign? {
+        if sign != next || now-last > 0.26 || (!sent && simd_distance(point,origin) > 0.085) {
+            sign = next
+            origin = point
+            sent = false
+            from = now
+        }
+        last = now
+        guard sign != .neutral, !sent, now-from >= (sign == .palm ? 0.55 : 0.4) else { return nil }
+        sent = true
+        return sign
+    }
+}
+
+enum Panel: String, Codable, CaseIterable { case movie, time, note, photo }
+struct Placement: Codable {
+    var centers: [Panel:Point2] = [:]
+    var sizes: [Panel:Float] = [:]
+    var immersive: Float = 0
+    var dim = true
+    var rememberClock: Bool?
+    static var key: String { "cozzy.workspace.4" }
+    static func load(movie: Bool) -> Placement {
+        let data = UserDefaults.standard.data(forKey:key + String(movie))
+        return data.flatMap { try? JSONDecoder().decode(Placement.self,from:$0) } ?? Placement()
+    }
+    func save(movie: Bool) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(self),forKey:Self.key + String(movie))
+    }
+    mutating func resize(_ item: Panel, by factor: Float) {
+        guard factor.isFinite && factor > 0 else { return }
+        sizes[item] = min(1.85,max(0.45,(sizes[item] ?? 1)*factor))
+    }
+}
+
+enum Surface: String { case none, ring, more, keyboard, ink, solid, game, gallery, theater }
+struct PadItem {
+    var label: String
+    var center: Point2
+    var half: Point2
+    var icon = ""
+    var round = false
+    func contains(_ p:Point2) -> Bool {
+        let d = (p-center)/half
+        return round ? simd_length_squared(d) <= 1 : (abs(d.x)<1 && abs(d.y)<1)
+    }
+}
+
+enum Pads {
+    static let primary = [
+        ("Cinema","film"),("Photos","photo.on.rectangle"),("Keys","keyboard"),
+        ("Draw","pencil.tip"),("Objects","cube"),("Play","gamecontroller.fill"),
+        ("YouTube","play.rectangle.fill"),("Anime","sparkles.tv"),("PC","display"),("More","ellipsis")
+    ]
+    static let secondary = [
+        ("Library","folder"),("Web","safari"),("Hands","hand.raised"),("Clock","clock"),("Note","note.text"),
+        ("Space","globe"),("Center","scope"),("Reset","rectangle.3.group"),("Exit","rectangle.portrait.and.arrow.right"),("Back","arrow.uturn.backward")
+    ]
+    static func items(_ surface:Surface, numbers:Bool = false) -> [PadItem] {
+        var result = [PadItem]()
+        func row(_ labels:[String], _ y:Float, _ width:Float, _ height:Float = 0.094) {
+            let cell = width/Float(labels.count)
+            for (i,label) in labels.enumerated() {
+                let x = cell*(Float(i) - Float(labels.count-1)*0.5)
+                result.append(PadItem(label:label,center:Point2(x,y),half:Point2(cell*0.48,height*0.48)))
+            }
+        }
+        switch surface {
+        case .ring,.more:
+            let entries = surface == .ring ? primary : secondary
+            for (i,entry) in entries.enumerated() {
+                let a = Float(i)*Float.pi*2/Float(entries.count)
+                result.append(PadItem(label:entry.0,center:Point2(sin(a),cos(a))*0.326,
+                                      half:Point2(repeating:0.091),icon:entry.1,round:true))
+            }
+            result.append(PadItem(label:"Close",center:.zero,half:Point2(repeating:0.088),icon:"xmark",round:true))
+        case .keyboard:
+            let keys = numbers ? ["1234567890","-/:;()&@","?!.,+_#"] : ["QWERTYUIOP","ASDFGHJKL","ZXCVBNM"]
+            for (i,line) in keys.enumerated() {
+                row(line.map { String($0) },0.075-Float(i)*0.105,Float(line.count)*0.097)
+            }
+            row([numbers ? "ABC" : "123","Space","Erase","Done"],-0.255,0.78)
+        case .ink: row(["Color","Undo","Clear","Done"],-0.35,0.78)
+        case .solid: row(["Shape","Spin","−","+","Done"],-0.35,0.82)
+        case .game: row(["Restart","Switch","Done"],-0.35,0.67)
+        case .gallery: row(["Previous","Expand","Next","Hide","Done"],-0.37,0.9)
+        case .theater:
+            row(["Room","Orbit","Void","Sunset"],0.15,0.84)
+            row(["Less","More","Dim","Focus"],-0.05,0.84)
+            row(["Apps","Done"],-0.24,0.46)
+        case .none: break
+        }
+        return result
+    }
+}
+
+// A short round. Target trajectories are time based, independent of render rate.
+struct StarRound {
+    var beat = false
+    var points = 0
+    var misses = 0
+    var began = 0.0
+    var spawn = 0.0
+    var sequence = 0
+    var target = Point2.zero
+    var remaining = 30
+    var burst = -10.0
+    var burstAt = Point2.zero
+    mutating func restart(_ now:Double, change:Bool = false) {
+        let kind = change ? !beat : beat
+        self = StarRound()
+        beat = kind
+        began = now
+        next(now)
+    }
+    mutating func next(_ now:Double) {
+        sequence += 1
+        spawn = now
+        target = Point2(Float.random(in:-0.32...0.32),beat ? Float.random(in:-0.18...0.21) : -0.205)
+    }
+    mutating func update(_ now:Double) {
+        remaining = max(0,30-Int(max(0,now-began)))
+        guard remaining > 0 else { return }
+        let age = Float(now-spawn)
+        if !beat { target.y = -0.205 + age*(0.19 + Float(min(points,20))*0.007) }
+        if target.y > 0.27 || (beat && age > 1.65) {
+            misses += 1
+            next(now)
+        }
+    }
+    mutating func score(_ p:Point2, at now:Double) {
+        guard remaining > 0, now-spawn > 0.12, simd_distance(target,p) <= 0.074 else { return }
+        points += 1
+        burst = now
+        burstAt = target
+        next(now)
+    }
+}
+
+struct Stroke {
+    var color: Int
+    var path: [Point2]
+}
+
+struct AudioPacket {
+    static let tag = Data("CA04".utf8)
+    static let cd = Data("CA44".utf8)
+    static func frames(_ packet:Data) -> Int? {
+        guard packet.starts(with:tag) || packet.starts(with:cd), packet.count > 4, packet.count <= 19204, packet.count % 4 == 0 else { return nil }
+        return (packet.count-4)/4
+    }
+}

@@ -50,7 +50,9 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
     @Published var active = false
     @Published var info = ""
     @Published var alert = ""
-    @Published var resume = false
+    @Published var photoCount = 0
+    var showAlbum = false
+    var ui = Workspace()
     @Published var pairing = ""
     let tracking = Tracking()
     let cinema = Cinema()
@@ -75,7 +77,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
     var movingClock = false
     var hasNote = false
     var slotY: Float { (cinema.loaded || streaming) && !grid ? -0.402 : -0.22 }
-    var barShown:Bool { dock && !moving }
+    var barShown:Bool { dock && !moving && ui.surface == .none }
     var requested = false
 
     override init() {
@@ -83,11 +85,12 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         tracking.select = { [weak self] in
             guard let self, self.active else { return }
             self.lastPinch = CACurrentMediaTime()
-            if !self.practice { self.press() }
+            if !self.practice { self.ui.pendingPinch = true }
         }
+        tracking.signalPose = { [weak self] sign in self?.ui.poseCommand = sign }
         tracking.zoom = { [weak self] ratio in
             guard let self, self.active, !self.practice else { return }
-            self.lens.scale = min(1.65,max(0.42,self.lens.scale*ratio))
+            if ratio != 1 { self.resizeActive(ratio) }
         }
         tracking.interruption = { [weak self] in self?.leave("Camera tracking stopped. Check permissions and try again.") }
         NotificationCenter.default.addObserver(self,selector:#selector(interrupted),name:UIApplication.willResignActiveNotification,object:nil)
@@ -107,12 +110,12 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
             if !cinema.subtitle.isEmpty { info += "  •  \(cinema.subtitle)" }
         } catch { alert = error.localizedDescription }
     }
-    func start(test:Bool = false, live:Bool = false, check:Bool = false) {
+    func start(test:Bool = false, live:Bool = false, check:Bool = false, launcher:Bool = false) {
         guard !active else { return }
         let need = !test && (check || lens.hands || space == .real || lens.mesh)
         if need && AVCaptureDevice.authorizationStatus(for:.video) == .notDetermined {
             AVCaptureDevice.requestAccess(for:.video) { [weak self] _ in
-                DispatchQueue.main.async { self?.start(test:test,live:live,check:check) }
+                DispatchQueue.main.async { self?.start(test:test,live:live,check:check,launcher:launcher) }
             }
             return
         }
@@ -161,6 +164,8 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
             if let img = cinema.still { renderer?.setImage(img,1); hasTexture = true }
             if cinema.video != nil { cinema.play() }
         }
+        beginWorkspace()
+        if launcher { show(.ring) }
         tracking.twoHands = !check && lens.twoHands
         tracking.stationary = lens.viewer.still
         tracking.lightweight = lens.viewer.economy
@@ -177,6 +182,10 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
     func leave(_ message:String = "") {
         guard active else { return }
         active = false
+        if !grid && !practice {
+            ui.layout.rememberClock = clock
+            ui.layout.save(movie:hasMain)
+        }
         tracking.stop()
         pc.stop()
         streaming = false
@@ -191,8 +200,9 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
     func recenter() {
         tracking.center()
         pointer = .zero
-        screen = SIMD2(0,0.055)
-        widget = SIMD2(cinema.loaded || streaming ? 0.67 : 0,0.19)
+        if ui.isRing { show(.none) }
+        ui.movingPanel = nil
+        ui.pointerDown = false
         moving = false
         dock = true
         focused = nil
@@ -203,13 +213,14 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         guard active && now-lastInput > 0.26 else { return }
         lastInput = now
         if grid || practice { leave(); return }
+        if ui.surface != .none { pickTool(now,pinch:false); return }
         if moving { moving = false; dock = true; return }
         if let i = focused, barShown, actions.indices.contains(i) { run(actions[i]) }
         else { dock.toggle() }
     }
     func run(_ action:Action) {
         switch action {
-        case .apps: apps = true; stationary = true
+        case .apps: show(.ring)
         case .closeApps: apps = false; stationary = true
         case .youtube: openHandheld(.youtube)
         case .anime: openHandheld(.anime)
@@ -224,12 +235,14 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         case .forward: cinema.skip(10)
         case .larger: lens.scale = min(1.65,lens.scale+0.1)
         case .smaller: lens.scale = max(0.42,lens.scale-0.1)
-        case .clock: clock.toggle()
+        case .clock: clock.toggle(); widget = location(.time)
         case .space:
+            ui.layout.immersive = 0
             if tracking.useAR {
                 space = space == .orbit ? .dark : (space == .dark ? .real : .orbit)
                 tracking.room = space == .real
             } else { space = space == .orbit ? .dark : .orbit }
+            ui.sceneName = space.rawValue
         case .tools: layout = true
         case .film: layout = false
         case .pin: movingClock = clock; drag = WindowDrag(); moving = true
@@ -252,24 +265,27 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
     func controls(_ delta:Float) {
         guard let pad = GCController.controllers().first?.extendedGamepad else { held.removeAll(); return }
         let joy = SIMD2(pad.leftThumbstick.xAxis.value,pad.leftThumbstick.yAxis.value)
-        if simd_length(joy) > 0.16 { pointer = simd_clamp(pointer+joy*delta*0.92,SIMD2(repeating:-0.59),SIMD2(repeating:0.59)) }
+        if simd_length(joy) > 0.16 { ui.controllerUntil = CACurrentMediaTime()+2; ui.handPoint = nil; pointer = simd_clamp(pointer+joy*delta*0.92,SIMD2(repeating:-0.59),SIMD2(repeating:0.59)) }
         func edge(_ button:GCControllerButtonInput?,_ name:String,_ f:()->Void) {
             if button?.isPressed == true {
                 if held.insert(name).inserted { f() }
             } else { held.remove(name) }
         }
         edge(pad.buttonA,"a"){ press() }
-        edge(pad.buttonB,"b"){ moving = false; dock.toggle() }
+        edge(pad.buttonB,"b"){ if ui.surface == .none { moving = false; dock.toggle() } else { show(.none) } }
+        edge(pad.dpad.up,"up"){ show(.ring) }
+        edge(pad.dpad.left,"left"){ command("Less") }
+        edge(pad.dpad.right,"right"){ command("More") }
         edge(pad.buttonY,"y"){ recenter() }
         edge(pad.buttonX,"x"){ if cinema.video != nil && !streaming { run(cinema.player.rate > 0 ? .pause : .play) } }
         edge(pad.buttonMenu,"m"){ leave() }
-        edge(pad.leftShoulder,"l"){ run(.smaller) }
-        edge(pad.rightShoulder,"r"){ run(.larger) }
+        edge(pad.leftShoulder,"l"){ resizeActive(0.91) }
+        edge(pad.rightShoulder,"r"){ resizeActive(1.1) }
     }
     func updateDock(_ hit:SIMD2<Float>,now:Double) -> Float {
         if moving {
-            if movingClock { widget = drag.place(widget,at:hit) }
-            else { screen = drag.place(screen,at:hit) }
+            if movingClock { placePanel(.time,drag.place(widget,at:hit)) }
+            else { placePanel(.movie,drag.place(screen,at:hit)) }
         }
         if grid { actions = [.center,.exit] }
         else if apps { actions = [.youtube,.anime,.web,.library,.pc,.hands,.closeApps] }
@@ -278,9 +294,10 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
             actions = [.back,cinema.player.rate > 0 ? .pause : .play,.forward,.speed,.caption,.tools,.exit]
         } else { actions = [.apps,.space,.clock,.tools,.center,.hide,.exit] }
         let index = barShown ? aimSlot(x:hit.x,y:hit.y-slotY,count:actions.count) : nil
+        if let index { ui.lastSlot = (index,now) }
         var progress:Float = 0
         if focused != index { focused = index; gazeStart = now; stationary = false }
-        if let i = index, lens.dwell && !stationary && gazeStart > 0 && actions[i] != .pin {
+        if let i = index, !ui.pendingPinch, lens.dwell && !stationary && gazeStart > 0 && actions[i] != .pin {
             progress = min(1,Float((now-gazeStart)/1.5))
             if progress >= 1 { stationary = true; press() }
         }
@@ -320,7 +337,8 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         let scale: CGFloat = grid ? 0.9 : (heat == .fair ? 0.64 : (lens.viewer.economy ? 0.78 : 0.9))
         let size = viewport((view.window?.screen ?? UIScreen.main).nativeBounds.size,scale:scale)
         if view.drawableSize != size { view.drawableSize = size }
-        if !practice { controls(Float(min(0.05,now-lastFrame))) }
+        let dt = Float(min(0.05,max(0,now-lastFrame)))
+        if !practice { controls(dt) }
         else if GCController.controllers().first?.extendedGamepad?.buttonMenu.isPressed == true { leave(); return }
         lastFrame = now
         guard active else { return }
@@ -330,6 +348,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         if tracking.useAR && !tracking.ready && now-began > 4 {
             leave("The camera stopped updating. Remove the headset and check the camera."); return
         }
+        preparePointer(now)
         let m = tracking.transform
         func axis(_ a: SIMD4<Float>,_ w:Float) -> SIMD4<Float> { SIMD4(a.x,a.y,a.z,w) }
         let ray = m.columns.0*pointer.x + m.columns.1*pointer.y - m.columns.2
@@ -339,7 +358,11 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         let hit = ray.z < 0 && h > 0 ? SIMD2(o.x+ray.x*h,o.y+ray.y*h)/dist : SIMD2(repeating:Float(2))
         let progress:Float = grid || practice ? 0 : updateDock(hit,now:now)
         guard active else { return }
-        if !grid && !practice { updateGlass(now:now) }
+        if !grid && !practice {
+            handleWorkspace(hit,ray:ray,now:now,dt:dt)
+            guard active else { return }
+            updateGlass(now:now)
+        }
         if streaming {
             if let frame = pc.consume() { renderer.setImage(frame,1); hasTexture = true }
             if now-pc.last > 6 { leave("No desktop frames received. Check the PC stream and Wi-Fi."); return }
@@ -356,13 +379,18 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         let showStatus = !grid && (practice || dock || moving)
         if showStatus {
             let message: String
-            if practice && now-lastPinch < 0.75 { message = "Pinch OK  •  Tap to exit" }
+            if now < ui.hintUntil { message = ui.hint }
+            else if ui.isRing { message = "Choose an app  •  Fist to close" }
+            else if ui.surface == .game { message = ui.round.beat ? "Pinch the moving light" : "Point at a star to pop it" }
+            else if ui.surface == .gallery { message = "Photos   •   \(ui.photoIndex+1) of \(ui.photos.count)" }
+            else if practice && now-lastPinch < 0.75 { message = "Pinch OK  •  Tap to exit" }
             else if moving { message = "Aim, then select to place" }
-            else if !handOn { message = "Hands off  •  Apps › Hands" }
+            else if streaming && pc.audioPlaying { message = "PC connected  •  Stereo" }
+            else if !handOn { message = "Hands off  •  More › Hands" }
             else if !tracking.ready { message = "Starting camera…" }
             else if tracking.visionError { message = "Hand detection unavailable" }
             else if now-tracking.lastScan > 1 { message = "Scanning for hands…" }
-            else if visible { message = tracking.pinched ? "Pinched  •  Open fingers" : "Hand seen  •  Pinch to select" }
+            else if visible { message = tracking.pinched ? "Pinched  •  Release to place" : (ui.fingers ? "Point and pinch  •  Palm for apps" : "Aim head  •  Pinch to select") }
             else if practice { message = "Show palm  •  Tap to exit" }
             else if !tracking.available { message = "Tracking limited  •  Check light" }
             else { message = "Show palm to rear camera" }
@@ -385,16 +413,32 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         // No added stereo offset for paired movie frames or camera passthrough.
         let baseline:Float = (lens.viewer.matched || grid || tracking.room || f == .side || f == .top) ? 0 : lens.ipd/2000
         let warp = lens.viewer.warp
-        let p: [SIMD4<Float>] = [
+        ui.panelSize = Point2(width,width/max(aspect,0.05))
+        let notePos = location(.note), pic = location(.photo), extent = ui.photoSize
+        let playing = ui.surface == .game && ui.round.remaining > 0
+        let ball = ui.round.target, burst = ui.round.burstAt
+        let solids = ui.surface == .solid
+        let basis = ui.ringBasis
+        var p: [SIMD4<Float>] = [
             axis(m.columns.0,ratio),axis(m.columns.1,0.81),axis(-m.columns.2,baseline),
             axis(o,split ? 1:0),SIMD4(warp.x,warp.y,0,lens.darken),
             SIMD4(screen.x,screen.y,dist,width),SIMD4(environment,hasTexture ? 1:0,index,max(aspect,0.05)),
-            SIMD4(clock ? 1:0,lastSubtitle.isEmpty ? 0:1,barShown && !practice ? Float(actions.count)*0.0745:0,slotY),
+            SIMD4(clock && ui.surface == .none ? 1:0,lastSubtitle.isEmpty ? 0:1,barShown && !practice ? Float(actions.count)*0.0745:0,slotY),
             SIMD4(widget.x,widget.y,(dock || moving) && !practice ? 1:0,visible ? 1:0),
             intrinsics,SIMD4(pointer.x,pointer.y,progress,grid ? 1:0),
-            SIMD4(hasNote ? 1:0,cinema.loaded ? -0.86 : -0.61,0.06,0),lens.viewer.centers(),physical,
+            SIMD4(hasNote && ui.surface == .none ? 1:0,notePos.x,notePos.y,0),lens.viewer.centers(),physical,
             tracking.tips ?? .zero,
             SIMD4(showStatus ? 1:0,visible && showStatus ? 1:0,practice ? 1:0,tracking.pinched ? 1:0)]
+        p.append(SIMD4(ui.surface == .none ? 0:1,ui.handVisible ? 1:0,ui.strokes.isEmpty ? 0:1,ui.isRing ? 1:0))
+        p.append(SIMD4(ui.blend,ui.dim,ui.layout.sizes[.note] ?? 1,ui.layout.sizes[.time] ?? 1))
+        p.append(SIMD4(pic.x,pic.y,extent.x,extent.y))
+        p.append(SIMD4(ui.photo ? 1:0,ui.wrapPhoto ? 1:0,ui.photoAspect,ui.surface == .gallery ? 1:0))
+        p.append(SIMD4(ui.angles.x,ui.angles.y,solids ? ui.radius:0,Float(ui.shape)))
+        p.append(SIMD4(ball.x,ball.y,playing ? 1:0,ui.round.beat ? 1:0))
+        p.append(SIMD4(burst.x,burst.y,Float(now-ui.round.burst),Float(now-began)))
+        p.append(basis.columns.0)
+        p.append(basis.columns.1)
+        p.append(basis.columns.2)
         renderer.draw(view,p)
     }
 }
