@@ -23,7 +23,14 @@ struct CozzyARApp: App {
                 if ProcessInfo.processInfo.arguments.contains("--preview") {
                     DispatchQueue.main.asyncAfter(deadline:.now()+1) {
                         studio.lens.hands = false
-                        studio.start()
+                        let args = ProcessInfo.processInfo.arguments
+                        if args.contains("--movie") {
+                            let docs = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+                            studio.load(docs.appendingPathComponent("stereo.mp4"))
+                            studio.load(docs.appendingPathComponent("stereo.srt"))
+                            studio.format = .side
+                        }
+                        studio.start(test:args.contains("--grid"))
                     }
                 }
                 #endif

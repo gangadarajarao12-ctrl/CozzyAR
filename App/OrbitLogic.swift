@@ -3,8 +3,10 @@ import Foundation
 func viewport(_ native:CGSize,scale:CGFloat) -> CGSize {
     guard native.width.isFinite, native.height.isFinite, min(native.width,native.height) >= 100,
           scale.isFinite, scale >= 0.25 else { return CGSize(width:1200,height:600) }
-    return CGSize(width:floor(max(native.width,native.height)*scale/2)*2,
-                  height:floor(min(native.width,native.height)*scale))
+    let longSide: CGFloat = max(native.width,native.height) * scale
+    let shortSide: CGFloat = min(native.width,native.height) * scale
+    let evenWidth: CGFloat = (longSide * CGFloat(0.5)).rounded(.down) * CGFloat(2)
+    return CGSize(width:evenWidth,height:shortSide.rounded(.down))
 }
 
 enum Space: String, CaseIterable { case orbit = "Orbit", dark = "Void", real = "Room" }
