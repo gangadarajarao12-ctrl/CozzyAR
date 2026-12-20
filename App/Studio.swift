@@ -276,8 +276,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
             leave(msg); return
         }
         let scale: CGFloat = heat == .fair ? 0.66 : 0.9
-        let size = CGSize(width:floor(view.bounds.width * view.contentScaleFactor * scale/2)*2,
-                          height:floor(view.bounds.height * view.contentScaleFactor * scale))
+        let size = viewport((view.window?.screen ?? UIScreen.main).nativeBounds.size,scale:scale)
         if view.drawableSize != size { view.drawableSize = size }
         controls(Float(min(0.05,now-lastFrame)))
         lastFrame = now
@@ -315,7 +314,8 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         let index = Float(Format.allCases.firstIndex(of:f) ?? 0)
         let aspect = streaming ? pc.aspect : cinema.aspect * (f == .side ? 0.5 : (f == .top ? 2 : 1))
         let width = min(0.52,0.29*aspect)*lens.scale
-        let ratio = Float(size.width/max(1,size.height))/(lens.stereo ? 2 : 1)
+        let ratio = Float(size.width) / Float(size.height) / (lens.stereo ? 2 : 1)
+        guard ratio.isFinite && ratio > 0 else { return }
         let p: [SIMD4<Float>] = [
             axis(m.columns.0,ratio),axis(m.columns.1,tan(lens.fov*Float.pi/360)),axis(-m.columns.2,lens.ipd/2000),
             axis(o,lens.stereo ? 1:0),SIMD4(lens.offset,lens.shift,lens.bend,lens.darken),

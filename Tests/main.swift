@@ -1,4 +1,6 @@
 import Foundation
+precondition(viewport(CGSize(width:CGFloat.nan,height:0),scale:0.9) == CGSize(width:1200,height:600))
+precondition(viewport(CGSize(width:1320,height:2868),scale:0.9) == CGSize(width:2580,height:1188))
 var spread = Spread()
 precondition(spread.ratio(0.2) == 1)
 precondition(spread.ratio(0.3) > 1)

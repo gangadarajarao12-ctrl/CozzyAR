@@ -39,12 +39,13 @@ struct CozzyARApp: App {
 struct Headset: UIViewRepresentable {
     let studio: Studio
     func makeUIView(context:Context) -> MTKView {
-        let v = MTKView(frame:.zero,device:studio.renderer?.gpu)
+        let screen = UIScreen.main
+        let v = MTKView(frame:screen.bounds,device:studio.renderer?.gpu)
         v.autoResizeDrawable = false
         #if targetEnvironment(simulator)
         v.framebufferOnly = false
         #endif
-        v.drawableSize = CGSize(width:1200,height:600)
+        v.drawableSize = viewport(screen.nativeBounds.size,scale:0.9)
         v.delegate = studio
         v.preferredFramesPerSecond = 60
         v.clearColor = MTLClearColorMake(0,0,0,1)
