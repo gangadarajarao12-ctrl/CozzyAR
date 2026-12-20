@@ -148,3 +148,27 @@ precondition(AudioPacket.frames(AudioPacket.cd + Data(count:3528)) == 882)
 precondition(AudioPacket.frames(AudioPacket.tag + Data(count:1)) == nil)
 precondition(AudioPacket.frames(Data(count:3844)) == nil)
 print("PASS palm, fist, missing joints, launcher, tool controls, keyboard, window storage, games and PCM")
+
+let shortID = "Btf4mN37OsU"
+precondition(youTubeVideoID("https://youtu.be/\(shortID)?si=abc") == shortID)
+precondition(youTubeVideoID("https://www.youtube.com/watch?v=\(shortID)&t=20") == shortID)
+precondition(youTubeVideoID("https://www.youtube.com/shorts/\(shortID)") == shortID)
+precondition(youTubeVideoID("https://youtu.be.example/\(shortID)") == nil)
+precondition(youTubeVideoID("https://www.youtube.com/watch?v=broken") == nil)
+precondition(youTubeVideoID("http://youtu.be/\(shortID)") == nil)
+for custom in [false,true] {
+    var lenses = Viewer()
+    if custom { lenses.leftX = 2; lenses.rightY = -1; lenses.trayAligned = false }
+    let preview = PreviewGeometry(CGSize(width:956,height:440),viewer:lenses)!
+    let left = preview.primary
+    let right = left.offsetBy(dx:preview.offset.x,dy:preview.offset.y)
+    let c = lenses.centers()
+    let unit = 956 / CGFloat(lenses.displayWidth)
+    precondition(abs(left.midX-478-CGFloat(c.x)*unit)<0.001)
+    precondition(abs(left.midY-220+CGFloat(c.y)*unit)<0.001)
+    precondition(abs(right.midX-478-CGFloat(c.z)*unit)<0.001)
+    precondition(abs(right.midY-220+CGFloat(c.w)*unit)<0.001)
+    precondition(left.width >= 200 && left.height >= 200)
+    precondition(hypot(left.width/2,left.height/2) < CGFloat(lenses.parameters(aspect:nativeAspect).z)*unit)
+}
+print("PASS YouTube link validation, single-player viewport bounds and both adjusted optical centers")

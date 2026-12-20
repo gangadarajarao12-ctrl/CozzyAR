@@ -8,11 +8,20 @@ import GameController
 @main
 struct CozzyARApp: App {
     @StateObject private var studio = Studio()
+    var previewTest:Bool {
+        #if targetEnvironment(simulator)
+        return ProcessInfo.processInfo.arguments.contains("--paired")
+        #else
+        return false
+        #endif
+    }
     var body: some Scene {
         WindowGroup {
             ZStack {
                 Color.black.ignoresSafeArea()
-                if studio.active {
+                if previewTest {
+                    PairedPreview(id:"demo",lens:Viewer())
+                } else if studio.active {
                     Headset(studio:studio).ignoresSafeArea().persistentSystemOverlays(.hidden)
                 } else {
                     Launch(studio:studio)
@@ -37,7 +46,7 @@ struct CozzyARApp: App {
                             studio.format = .side
                         }
                         studio.start(test:args.contains("--grid") || args.contains("--offsets"))
-                        if args.contains("--apps") { studio.run(.apps) }
+                        if args.contains("--apps") { studio.checkWorkspace() }
                         if args.contains("--keys") { studio.show(.keyboard); studio.command("A") }
                         if args.contains("--solids") {
                             studio.clock = false
@@ -51,6 +60,20 @@ struct CozzyARApp: App {
                             studio.ui.photos = [image,image,image]
                             studio.show(.gallery)
                             studio.command("Expand")
+                        }
+                        if args.contains("--skeleton") {
+                            studio.clock = false
+                            var joints: [Point2?] = [Point2(0,-0.21)]
+                            for finger in 0...4 {
+                                let side = Float(finger-2)
+                                for index in 1...4 {
+                                    let t = Float(index)
+                                    let x = side * (0.035+0.013*t)
+                                    let y = -0.145 + t*(0.10-abs(side)*0.014)
+                                    joints.append(Point2(x,y))
+                                }
+                            }
+                            studio.renderer?.setImage(Glass.skeleton([HandSample(joints:joints,gap:1)]),11)
                         }
                         if args.contains("--ink") {
                             studio.clock = false
@@ -435,8 +458,14 @@ struct Browser:View {
     @State private var web: WKWebView
     @State private var address: String
     @State private var empty: Bool
+    @State private var lastNavigation = ""
+    @State private var previewID = ""
+    @State private var preview = false
+    @State private var explain = false
+    let youtube: Bool
     init(studio: Studio, initial: String) {
         self.studio = studio
+        youtube = initial == "https://www.youtube.com"
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
         _web = State(initialValue:WKWebView(frame:.zero,configuration:configuration))
@@ -455,18 +484,31 @@ struct Browser:View {
                     guard let page = web.url ?? URL(string:address), page.scheme == "https" else { return }
                     UIApplication.shared.open(page)
                 } label: { Image(systemName:"safari") }.disabled(empty)
-                Button("Pin still") {
-                    web.takeSnapshot(with:nil) { image,_ in
-                        guard let image else { note = "Couldn't capture this page."; return }
-                        studio.cinema.picture(image,name:"Web still")
-                        studio.info = "Web still"
-                        studio.format = .flat
-                        dismiss()
+                if youtube {
+                    Button("Headset") {
+                        let typed = youTubeVideoID(address)
+                        let current = web.url.flatMap { youTubeVideoID($0.absoluteString) }
+                        guard let id = (lastNavigation == address ? current ?? typed : typed ?? current) else {
+                            note = "Open a YouTube video or paste its HTTPS link into the address field first."
+                            return
+                        }
+                        previewID = id
+                        explain = true
+                    }
+                } else {
+                    Button("Pin still") {
+                        web.takeSnapshot(with:nil) { image,_ in
+                            guard let image else { note = "Couldn't capture this page."; return }
+                            studio.cinema.picture(image,name:"Web still")
+                            studio.info = "Web still"
+                            studio.format = .flat
+                            dismiss()
+                        }
                     }
                 }
                 Button("Done") { dismiss() }
             }.padding(.horizontal)
-            Text(note.isEmpty ? "Handheld web • Pin still saves a picture. For floating video, use PC screen. Protected video may be blank." : note).font(.caption)
+            Text(note.isEmpty ? (youtube ? "Open a video or paste its link, then try Headset. For a movable window use PC screen." : "Handheld web • Pin still saves a picture. For floating video, use PC screen. Protected video may be blank.") : note).font(.caption)
             if empty {
                 Spacer()
                 Text("Enter a website or choose a shortcut").font(.headline)
@@ -478,13 +520,26 @@ struct Browser:View {
             } else {
                 WebSurface(web:web)
             }
-        }.padding(.top,10).onAppear { if !empty { go() } }
+        }.padding(.top,10).onAppear { if !empty && web.url == nil { go() } }
+        .alert("Experimental fixed screen",isPresented:$explain) {
+            Button("Cancel",role:.cancel) {}
+            Button("Preview") {
+                web.pauseAllMediaPlayback(completionHandler:nil)
+                preview = true
+            }
+        } message: {
+            Text("Stay seated. Tap Play on the left before mounting. Check that both sides show the same moving picture. This uses your lens centers without lens warping or head tracking. Exit if one side is blank, images differ, or viewing feels uncomfortable. Some videos block embedding.")
+        }
+        .fullScreenCover(isPresented:$preview) {
+            PairedPreview(id:previewID,lens:studio.lens.viewer)
+        }
     }
     func go() {
         let raw = address.contains("://") ? address : "https://"+address
         guard let url = URL(string:raw), url.scheme == "https", url.host != nil else { note = "Use an HTTPS website."; return }
         note = ""
         empty = false
+        lastNavigation = address
         web.load(URLRequest(url:url))
     }
 }

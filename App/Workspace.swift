@@ -32,8 +32,8 @@ final class Workspace {
     var pointerDown = false
     var poseCommand: PoseSign?
     var pendingPinch = false
-    var fingers: Bool { UserDefaults.standard.object(forKey:"useFinger") as? Bool ?? true }
-    var bones: Bool { UserDefaults.standard.object(forKey:"showBones") as? Bool ?? true }
+    let fingers = UserDefaults.standard.object(forKey:"useFinger") as? Bool ?? true
+    let bones = UserDefaults.standard.object(forKey:"showBones") as? Bool ?? true
     var ringBasis = matrix_identity_float4x4
     var lastHit = Point2.zero
     var lastKey: (Int,Double)?
@@ -122,7 +122,6 @@ extension Studio {
             ui.updatePhoto(renderer)
         }
         ui.set(next)
-        if next == .solid || next == .game { ui.spinAt = ui.angles }
         moving = false
         focused = nil
         stationary = true
@@ -265,16 +264,18 @@ extension Studio {
 
     func preparePointer(_ now:Double) {
         let seen = handOn && tracking.ready && !tracking.samples.isEmpty && now-tracking.lastHand < 0.26
-        if seen && ui.bones && tracking.lastHand != ui.lastPose {
+        if seen && ui.bones && (dock || moving || practice) && tracking.lastHand != ui.lastPose {
             ui.lastPose = tracking.lastHand
             renderer?.setImage(Glass.skeleton(tracking.samples),11)
         }
-        ui.handVisible = seen && ui.bones
+        ui.handVisible = seen && ui.bones && (dock || moving || practice)
         if !practice && !grid && ui.fingers && now > ui.controllerUntil {
             if seen, let pt = tracking.samples.first?.joints[8], tracking.samples.first?.sign != .fist {
                 let clipped = simd_clamp(pt,Point2(repeating:-0.66),Point2(repeating:0.66))
                 let old = ui.handPoint ?? clipped
-                let next = old + (clipped-old)*0.54
+                // Retain the highlighted button through the brief closing motion.
+                let freeze = tracking.closing && (ui.highlight != nil || focused != nil)
+                let next = freeze ? old : old + (clipped-old)*0.54
                 ui.handPoint = next
                 pointer = next
             } else if ui.handPoint != nil { ui.handPoint = nil; pointer = .zero }
@@ -400,9 +401,71 @@ extension Studio {
             ui.lastDraw = now
             if !ui.strokes.isEmpty { renderer?.setImage(Glass.sketch(ui.strokes),10) }
         }
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--skeleton") {
+            ui.handVisible = true
+        }
+        #endif
         if ui.dirty && ui.surface != .none {
             ui.dirty = false
             renderer?.setImage(Glass.panel(ui),9)
         }
     }
 }
+
+#if targetEnvironment(simulator)
+extension Studio {
+    // Exercise the same selection dispatch used by the controller and pinch callbacks.
+    func checkWorkspace() {
+        let memo = ui.note
+        let start = widget
+        let eyeCenters = lens.viewer.centers()
+        let warp = lens.viewer.warp
+        func tap(_ label:String) {
+            guard let i = ui.keys.firstIndex(where: { $0.label == label }) else { fatalError(label) }
+            ui.highlight = i
+            pickTool(CACurrentMediaTime(),pinch:true)
+        }
+        show(.ring)
+        tap("Keys")
+        tap("A")
+        tap("123")
+        tap("7")
+        precondition(ui.note == memo+"A7")
+        tap("Erase")
+        tap("Erase")
+        tap("Done")
+        precondition(ui.note == memo && !hasNote)
+        show(.ring)
+        tap("Play")
+        tap("Switch")
+        precondition(ui.round.beat)
+        tap("Done")
+        show(.ring)
+        tap("Objects")
+        tap("Shape")
+        tap("+")
+        precondition(ui.radius > 0.135 && ui.shape == 1)
+        tap("Done")
+        show(.ring)
+        tap("Cinema")
+        tap("Sunset")
+        precondition(ui.layout.immersive == 1)
+        tap("Orbit")
+        tap("Done")
+        ui.lastHit = start
+        pickTool(10,pinch:true)
+        pickTool(10.35,pinch:true)
+        precondition(widget == Point2(0,0.055))
+        focusPanel(.time)
+        precondition(widget == start)
+        show(.ring)
+        tap("More")
+        tap("Reset")
+        precondition(lens.viewer.centers() == eyeCenters && lens.viewer.warp == warp)
+        show(.ring)
+        let dir = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+        try? "PASS controls, notes, game modes, objects, cinema, double pinch, alignment".write(to:dir.appendingPathComponent("workspace-result"),atomically:true,encoding:.utf8)
+    }
+}
+#endif

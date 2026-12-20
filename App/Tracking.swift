@@ -17,7 +17,7 @@ final class Tracking: NSObject, ARSessionDelegate {
     var tips: SIMD4<Float>? { samples.first?.tips }
     private var poseHold = PoseHold()
     var signalPose: ((PoseSign)->Void)?
-    var pairing = false
+    var closing = false
     var usablePinch: Bool { hand.closed && CACurrentMediaTime() > suppressUntil }
     var pinched: Bool { hand.closed }
     var lastScan: TimeInterval = 0
@@ -73,7 +73,7 @@ final class Tracking: NSObject, ARSessionDelegate {
         hasDepth = false
         samples = []
         poseHold = PoseHold()
-        pairing = false
+        closing = false
         lastScan = 0
         visionError = false
         lastHand = 0
@@ -139,7 +139,7 @@ final class Tracking: NSObject, ARSessionDelegate {
                        simd_distance(prev,b) < simd_distance(prev,a) { readings.reverse() }
                 }
                 self.samples = readings
-                self.pairing = pair != nil
+                self.closing = (readings.first?.gap ?? 1) < 0.40 && !self.hand.closed
                 let primary = readings.first
                 if primary != nil { self.lastHand = captured }
                 let signal = primary?.gap
@@ -148,7 +148,8 @@ final class Tracking: NSObject, ARSessionDelegate {
                     self.signalPose?(held)
                 }
                 if sign == .fist {
-                    _ = self.hand.sample(nil)
+                    self.closing = false
+                    _ = self.hand.sample(1)
                     return
                 }
                 let factor = self.spread.ratio(pair)

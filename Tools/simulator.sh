@@ -18,11 +18,15 @@ cp "$container"/Documents/raw.png build/raw.png
 grep -q rendered "$container"/Documents/render-state
 grep -q verified "$container"/Documents/render-state
 cp Tests/stereo.* "$container"/Documents/
-for mode in apps movie grid offsets keys solids play photo ink theater; do
+for mode in apps movie grid offsets keys solids play photo ink theater skeleton; do
     xcrun simctl launch --terminate-running-process "$udid" app.cozzyar.personal --preview "--$mode"
     sleep 9
     xcrun simctl io "$udid" screenshot "build/$mode.png"
+    if [[ "$mode" == apps ]]; then cat "$container"/Documents/workspace-result; fi
 done
 xcrun simctl launch --terminate-running-process "$udid" app.cozzyar.personal --hands-panel
 sleep 9
 xcrun simctl io "$udid" screenshot build/hands.png
+xcrun simctl launch --terminate-running-process "$udid" app.cozzyar.personal --paired
+sleep 12
+xcrun simctl io "$udid" screenshot build/paired.png

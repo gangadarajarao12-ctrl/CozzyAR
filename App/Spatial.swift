@@ -185,3 +185,43 @@ struct AudioPacket {
         return (packet.count-4)/4
     }
 }
+
+
+// A single standard YouTube player is displayed twice using the system compositor.
+// Its whole rectangular viewport must fit in the existing circular aperture.
+struct PreviewGeometry {
+    let primary: CGRect
+    let offset: CGPoint
+    init?(_ size: CGSize, viewer: Viewer) {
+        guard size.width > size.height, size.height > 0 else { return nil }
+        let mm = viewer.parameters(aspect:Float(size.width/size.height))
+        let centers = viewer.centers()
+        let scale = size.width / CGFloat(mm.x)
+        let radius = CGFloat(mm.z)*scale
+        let height: CGFloat = 202
+        guard radius > height/2 else { return nil }
+        let width = min(360, floor(2*sqrt(radius*radius-height*height/4))-4)
+        guard width >= 200 else { return nil }
+        let x = size.width*0.5 + CGFloat(centers.x)*scale
+        let y = size.height*0.5 - CGFloat(centers.y)*scale
+        primary = CGRect(x:x-width/2,y:y-height/2,width:width,height:height)
+        offset = CGPoint(x:CGFloat(centers.z-centers.x)*scale,y:CGFloat(centers.y-centers.w)*scale)
+    }
+}
+
+func youTubeVideoID(_ value:String) -> String? {
+    guard let u = URLComponents(string:value.trimmingCharacters(in:.whitespacesAndNewlines)),
+          u.scheme?.lowercased() == "https", let host = u.host?.lowercased(), u.user == nil, u.password == nil,
+          u.port == nil else { return nil }
+    let parts = u.path.split(separator:"/").map(String.init)
+    var candidate: String?
+    if host == "youtu.be" && parts.count == 1 {
+        candidate = parts[0]
+    } else if ["youtube.com","www.youtube.com","m.youtube.com","music.youtube.com"].contains(host) {
+        if parts == ["watch"] { candidate = u.queryItems?.first { $0.name == "v" }?.value }
+        else if parts.count == 2 && ["shorts","embed","live"].contains(parts[0]) { candidate = parts[1] }
+    }
+    guard let id = candidate, id.utf8.count == 11,
+          id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+    return id
+}
