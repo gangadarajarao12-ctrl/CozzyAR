@@ -101,7 +101,7 @@ final class Renderer {
         }
         #endif
         buffer.addCompletedHandler { [slots,hold] _ in
-            withExtendedLifetime(hold) { slots.signal() }
+            withExtendedLifetime(hold) { _ = slots.signal() }
         }
         buffer.commit()
     }
