@@ -39,6 +39,7 @@ struct Cue {
 }
 
 struct Lens: Codable {
+    var twoHands = false
     var ipd: Float = 63
     var offset: Float = 0
     var shift: Float = 0
@@ -57,6 +58,18 @@ struct Lens: Codable {
         return saved
     }
     func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: "optics") }
+}
+
+struct Spread {
+    private var previous: Float?
+    mutating func ratio(_ distance:Float?) -> Float {
+        guard let d = distance, d.isFinite, d > 0.055 else { previous = nil; return 1 }
+        guard let old = previous else { previous = d; return 1 }
+        guard abs(d-old) > 0.004 else { return 1 }
+        let filtered = old + (d-old)*0.42
+        previous = filtered
+        return max(0.91,min(1.09,filtered/old))
+    }
 }
 
 func clockTime(_ time: Double) -> String {

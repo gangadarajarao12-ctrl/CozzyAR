@@ -8,6 +8,7 @@ struct RenderError: LocalizedError {
     var errorDescription: String? { message }
 }
 final class Renderer {
+    static let backdrop: UIImage? = Bundle.main.path(forResource:"Orbit",ofType:"png").flatMap { UIImage(contentsOfFile:$0) }
     let gpu: MTLDevice
     let queue: MTLCommandQueue
     let pipeline: MTLRenderPipelineState
@@ -21,25 +22,31 @@ final class Renderer {
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
               let url = Bundle.main.url(forResource:"Scene.metal",withExtension:"txt"),
-              let image = UIImage(named:"Orbit")?.cgImage else {
+              let image = Self.backdrop?.cgImage else {
             throw RenderError(message:"Metal or the orbital environment is unavailable.")
         }
         self.queue = queue
         gpu = device
-        let library = try device.makeLibrary(source: String(contentsOf:url,encoding:.utf8),options:nil)
+        let compile = MTLCompileOptions()
+        compile.fastMathEnabled = false
+        let library = try device.makeLibrary(source: String(contentsOf:url,encoding:.utf8),options:compile)
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = library.makeFunction(name:"orbitVertex")
         desc.fragmentFunction = library.makeFunction(name:"orbitPixel")
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
         pipeline = try device.makeRenderPipelineState(descriptor:desc)
         let sky = try MTKTextureLoader(device:device).newTexture(cgImage:image,options:[.SRGB:false])
-        textures = Array(repeating:sky,count:7)
+        textures = Array(repeating:sky,count:8)
         guard CVMetalTextureCacheCreate(nil,nil,device,nil,&cache) == kCVReturnSuccess else {
             throw RenderError(message:"Video texture cache unavailable.")
         }
+        if let photo = Self.backdrop {
+            setImage(photo,0)
+            reset()
+        }
     }
     func reset() {
-        for i in 1...6 { textures[i] = textures[0] }
+        for i in 1...7 { textures[i] = textures[0] }
         filmRef = nil
         refs.removeAll()
         if let cache { CVMetalTextureCacheFlush(cache,0) }
@@ -88,18 +95,41 @@ final class Renderer {
         for (i,t) in textures.enumerated() { encoder.setFragmentTexture(t,index:i) }
         encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         encoder.endEncoding()
-        buffer.present(drawable)
         let hold = refs + [filmRef].compactMap { $0 }
         #if targetEnvironment(simulator)
         if !didRender {
             didRender = true
+            let w = drawable.texture.width, h = drawable.texture.height
+            let stride = ((w*4+255)/256)*256
+            let pixels = gpu.makeBuffer(length:stride*h,options:.storageModeShared)
+            if let pixels, let blit = buffer.makeBlitCommandEncoder() {
+                blit.copy(from:drawable.texture,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(x:0,y:0,z:0),sourceSize:MTLSize(width:w,height:h,depth:1),to:pixels,destinationOffset:0,destinationBytesPerRow:stride,destinationBytesPerImage:stride*h)
+                blit.endEncoding()
+            }
             buffer.addCompletedHandler { result in
                 let url = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("render-state")
-                let message = result.status == .completed ? "rendered" : (result.error?.localizedDescription ?? "failed")
+                var message = result.status == .completed ? "rendered" : (result.error?.localizedDescription ?? "failed")
+                message += "\n\(w)x\(h) " + String(describing:values)
+                if let pixels {
+                    let bytes = pixels.contents().assumingMemoryBound(to:UInt8.self)
+                    var colored = 0
+                    for y in 0..<h {
+                        for x in 0..<w {
+                            let i = y*stride+4*x
+                            if abs(Int(bytes[i])-Int(bytes[i+2])) > 15 { colored += 1 }
+                        }
+                    }
+                    message += "\ncolored=\(colored)"
+                    if colored > w*h/20 { message += " verified" }
+                    if let ctx = CGContext(data:pixels.contents(),width:w,height:h,bitsPerComponent:8,bytesPerRow:stride,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue),let cg = ctx.makeImage() {
+                        try? UIImage(cgImage:cg).pngData()?.write(to:url.deletingLastPathComponent().appendingPathComponent("raw.png"))
+                    }
+                }
                 try? message.write(to:url,atomically:true,encoding:.utf8)
             }
         }
         #endif
+        buffer.present(drawable)
         buffer.addCompletedHandler { [slots,hold] _ in
             withExtendedLifetime(hold) { _ = slots.signal() }
         }
@@ -158,6 +188,13 @@ enum Glass {
         draw(CGSize(width:1260,height:184)) {
             plate(CGRect(x:0,y:0,width:1260,height:184),22,UIColor.black.withAlphaComponent(0.78))
             text(phrase,CGRect(x:22,y:20,width:1216,height:151),48)
+        }
+    }
+    static func memo(_ note:String) -> UIImage {
+        draw(CGSize(width:760,height:580)) {
+            plate(CGRect(x:0,y:0,width:760,height:580),48,ink)
+            text("NOTES   /   COZZY AR",CGRect(x:25,y:47,width:710,height:55),32,.systemMint)
+            text(note,CGRect(x:45,y:130,width:670,height:405),40)
         }
     }
 }

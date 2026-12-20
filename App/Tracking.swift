@@ -8,6 +8,10 @@ final class Tracking: NSObject, ARSessionDelegate {
     let motion = CMMotionManager()
     private var reference: simd_float4x4?
     private var hand = PinchFilter()
+    private var spread = Spread()
+    var twoHands = false
+    var zoom: ((Float)->Void)?
+    private var suppressUntil:TimeInterval = 0
     private let visionQueue = DispatchQueue(label:"cozzy.vision",qos:.userInitiated)
     private var busy = false, scanning = false
     private var last: TimeInterval = 0
@@ -56,6 +60,7 @@ final class Tracking: NSObject, ARSessionDelegate {
         last = 0
         available = false
         hand = PinchFilter()
+        spread = Spread()
         center()
     }
     func center() {
@@ -88,33 +93,46 @@ final class Tracking: NSObject, ARSessionDelegate {
         last = frame.timestamp
         let run = generation
         let image = frame.capturedImage
+        let allowPair = twoHands
         visionQueue.async { [weak self] in
-            let signal = Self.detect(image)
+            let (signal,pair) = Self.detect(image,allowPair)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
                 guard self.generation == run else { return }
                 if signal != nil { self.lastHand = CACurrentMediaTime() }
+                let factor = self.spread.ratio(pair)
+                if pair != nil {
+                    self.suppressUntil = CACurrentMediaTime()+0.45
+                    self.zoom?(factor)
+                }
+                guard CACurrentMediaTime() > self.suppressUntil else { return }
                 if self.hand.sample(signal) { self.select?() }
             }
         }
     }
-    static func detect(_ image: CVPixelBuffer) -> Float? {
+    static func detect(_ image: CVPixelBuffer,_ two:Bool) -> (Float?,Float?) {
         let req = VNDetectHumanHandPoseRequest()
-        req.maximumHandCount = 1
+        req.maximumHandCount = two ? 2 : 1
         let handler = VNImageRequestHandler(cvPixelBuffer:image,orientation:.up,options:[:])
         guard (try? handler.perform([req])) != nil,
-              let obs = req.results?.first,
-              let pts = try? obs.recognizedPoints(.all),
-              let a = pts[.thumbTip], let b = pts[.indexTip],
-              let c = pts[.wrist], let d = pts[.indexMCP],
-              [a,b,c,d].allSatisfy({ $0.confidence > 0.42 }) else { return nil }
+              let hands = req.results else { return (nil,nil) }
         let aspect = Float(CVPixelBufferGetWidth(image))/Float(CVPixelBufferGetHeight(image))
         func length(_ f: VNRecognizedPoint,_ g: VNRecognizedPoint) -> Float {
             hypot(Float(f.location.x-g.location.x)*aspect,Float(f.location.y-g.location.y))
         }
-        let span = length(c,d)
-        return span > 0.045 ? length(a,b)/span : nil
+        let points = hands.compactMap { obs -> (Float,VNRecognizedPoint)? in
+            guard let pts = try? obs.recognizedPoints(.all),
+              let a = pts[.thumbTip], let b = pts[.indexTip],
+              let c = pts[.wrist], let d = pts[.indexMCP],
+              [a,b,c,d].allSatisfy({ $0.confidence > 0.42 }) else { return nil }
+            let span = length(c,d)
+            return span > 0.045 ? (length(a,b)/span,b) : nil
+        }
+        if points.count == 2 && points.allSatisfy({ $0.0 < 0.39 }) {
+            return (points[0].0,length(points[0].1,points[1].1))
+        }
+        return (points.first?.0,nil)
     }
     func sessionWasInterrupted(_ session: ARSession) { interruption?() }
     func session(_ session: ARSession, didFailWithError error: Error) { interruption?() }

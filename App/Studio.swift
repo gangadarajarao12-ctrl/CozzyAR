@@ -59,6 +59,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
     var screen = SIMD2<Float>(0,0.055)
     var widget = SIMD2<Float>(0,0.06)
     var movingClock = false
+    var hasNote = false
     var slotY: Float { (cinema.loaded || streaming) && !grid ? -0.402 : -0.22 }
     var barShown:Bool { dock && !moving }
     var requested = false
@@ -66,6 +67,10 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
     override init() {
         super.init()
         tracking.select = { [weak self] in self?.press() }
+        tracking.zoom = { [weak self] ratio in
+            guard let self, self.active else { return }
+            self.lens.scale = min(1.65,max(0.42,self.lens.scale*ratio))
+        }
         tracking.interruption = { [weak self] in self?.leave("Camera tracking stopped. Check permissions and try again.") }
         NotificationCenter.default.addObserver(self,selector:#selector(interrupted),name:UIApplication.willResignActiveNotification,object:nil)
         NotificationCenter.default.addObserver(self,selector:#selector(interrupted),name:AVAudioSession.interruptionNotification,object:nil)
@@ -124,11 +129,15 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         lastSubtitle = ""
         focused = nil
         hasTexture = false
+        let note = UserDefaults.standard.string(forKey:"memo") ?? ""
+        hasNote = !test && !live && !note.isEmpty
+        if hasNote { renderer?.setImage(Glass.memo(note),7) }
         handOn = !test && lens.hands
         if !live && !test {
             if let img = cinema.still { renderer?.setImage(img,1); hasTexture = true }
             if cinema.video != nil { cinema.play() }
         }
+        tracking.twoHands = lens.twoHands
         tracking.start(hands:handOn,room:!test && space == .real,mesh:!test && lens.mesh)
         began = CACurrentMediaTime()
         lastFrame = began
@@ -313,7 +322,8 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
             SIMD4(screen.x,screen.y,dist,width),SIMD4(environment,hasTexture ? 1:0,index,max(aspect,0.05)),
             SIMD4(clock ? 1:0,lastSubtitle.isEmpty ? 0:1,barShown ? Float(actions.count)*0.0745:0,slotY),
             SIMD4(widget.x,widget.y,dock || moving ? 1:0,now-tracking.lastHand < 0.25 ? 1:0),
-            intrinsics,SIMD4(pointer.x,pointer.y,progress,grid ? 1:0)]
+            intrinsics,SIMD4(pointer.x,pointer.y,progress,grid ? 1:0),
+            SIMD4(hasNote ? 1:0,cinema.loaded ? -0.86 : -0.61,0.06,0)]
         renderer.draw(view,p)
     }
 }

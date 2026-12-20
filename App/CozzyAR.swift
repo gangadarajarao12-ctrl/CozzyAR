@@ -41,6 +41,9 @@ struct Headset: UIViewRepresentable {
     func makeUIView(context:Context) -> MTKView {
         let v = MTKView(frame:.zero,device:studio.renderer?.gpu)
         v.autoResizeDrawable = false
+        #if targetEnvironment(simulator)
+        v.framebufferOnly = false
+        #endif
         v.drawableSize = CGSize(width:1200,height:600)
         v.delegate = studio
         v.preferredFramesPerSecond = 60
@@ -83,7 +86,7 @@ struct Launch:View {
     var body:some View {
         GeometryReader { geo in
             ZStack {
-                Image("Orbit").resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped()
+                Image(uiImage:Renderer.backdrop ?? UIImage()).resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped()
                 LinearGradient(colors:[.black.opacity(0.86),.black.opacity(0.13),.clear],startPoint:.leading,endPoint:.trailing)
                 LinearGradient(colors:[.black.opacity(0.45),.clear,.black.opacity(0.83)],startPoint:.top,endPoint:.bottom)
                 VStack(alignment:.leading,spacing:10) {
@@ -171,6 +174,7 @@ struct Library:View {
     @ObservedObject var studio:Studio
     @State private var pick = false
     @State private var error = ""
+    @AppStorage("memo") private var memo = ""
     var body:some View {
         SheetBody(title:"Cinema library") {
             Section {
@@ -183,6 +187,15 @@ struct Library:View {
             } footer:{ Text("Open a movie first, then optionally choose UTF-8 SRT subtitles. Use Files for downloaded media. The app keeps your playback position.") }
             Picker("Screen format",selection:$studio.format) {
                 ForEach(Format.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+            }
+            Section {
+                TextField("Your note",text:$memo,axis:.vertical)
+                    .lineLimit(2...4)
+                    .onChange(of:memo) { _,value in
+                        if value.count > 180 { memo = String(value.prefix(180)) }
+                    }
+            } header: { Text("Floating note") } footer: {
+                Text("A note opens to your left in the headset. Clear the text to remove it. Saved on this device.")
             }
         }.fileImporter(isPresented:$pick,allowedContentTypes:[.movie,.audio,.image,UTType(filenameExtension:"srt") ?? .data]) { result in
             do {
@@ -205,6 +218,7 @@ struct Optics:View {
                 }.pickerStyle(.segmented)
                 Toggle("Split view for VR", isOn:$studio.lens.stereo)
                 Toggle("Pinch selection • camera",isOn:$studio.lens.hands)
+                if studio.lens.hands { Toggle("Resize with two pinches • experimental",isOn:$studio.lens.twoHands) }
                 Toggle("Select after 1.5 seconds of aiming",isOn:$studio.lens.dwell)
                 Toggle("Room planes, mesh and depth • experimental",isOn:$studio.lens.mesh)
             } footer: { Text("Room uses one rear camera for both eyes. Keep the camera clear. For camera-free playback, choose Orbit or Void and disable pinch selection and room mapping.") }

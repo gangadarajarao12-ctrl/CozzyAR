@@ -4,6 +4,11 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 swiftc App/OrbitLogic.swift Tests/main.swift -o build/test-logic
 build/test-logic
+if xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
+    cp App/Scene.metal.txt build/Scene.metal
+    xcrun -sdk iphoneos metal -c build/Scene.metal -o build/Scene.air
+    echo "PASS Metal shader compilation"
+fi
 xcodebuild -project CozzyAR.xcodeproj -target CozzyAR -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO SYMROOT="$PWD/build/products" OBJROOT="$PWD/build/obj" -quiet build
 mkdir -p build/Payload
 ditto build/products/Release-iphoneos/CozzyAR.app build/Payload/CozzyAR.app

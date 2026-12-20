@@ -1,4 +1,8 @@
 import Foundation
+var spread = Spread()
+precondition(spread.ratio(0.2) == 1)
+precondition(spread.ratio(0.3) > 1)
+precondition(spread.ratio(nil) == 1 && spread.ratio(0.1) == 1)
 var filter = PinchFilter()
 precondition(!filter.sample(0.23))
 precondition(filter.sample(0.21))

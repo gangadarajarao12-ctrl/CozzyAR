@@ -17,7 +17,7 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
     texture2d<float> sky [[texture(0)]], texture2d<float> film [[texture(1)]],
     texture2d<float> bar [[texture(2)]], texture2d<float> card [[texture(3)]],
     texture2d<float> yTex [[texture(4)]], texture2d<float> cbcr [[texture(5)]],
-    texture2d<float> caption [[texture(6)]]) {
+    texture2d<float> caption [[texture(6)]],texture2d<float> memo [[texture(7)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler wrap(filter::linear, s_address::repeat, t_address::clamp_to_edge);
     bool split = p[3].w > 0.5;
@@ -58,6 +58,11 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
             if (format == 2) f.y = (f.y + (eye > 0 ? 1.0 : 0.0))*0.5;
             color = mix(film.sample(s,f).rgb, float3(0.62,0.78,0.93), smoothstep(-0.001,0.002,edge)*0.55);
         }
+    }
+    if (front && p[11].x > 0.5) {
+        float2 b = plane - p[11].yz;
+        if (boxSDF(b,float2(0.26,0.20),0.03)<0)
+            color = overlay(color,memo.sample(s,b*float2(1.0/0.52,-1.0/0.4)+0.5));
     }
     if (front && p[7].x > 0.5) {
         float2 b = plane-p[8].xy;
