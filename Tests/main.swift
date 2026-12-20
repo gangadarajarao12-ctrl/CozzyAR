@@ -1,6 +1,13 @@
 import Foundation
-precondition(viewport(CGSize(width:CGFloat.nan,height:0),scale:0.9) == CGSize(width:1200,height:600))
-precondition(viewport(CGSize(width:1320,height:2868),scale:0.9) == CGSize(width:2580,height:1188))
+let fallback = viewport(CGSize(width:CGFloat.nan,height:0),scale:0.9)
+let landscape = viewport(CGSize(width:1320,height:2868),scale:0.9)
+precondition(fallback.width == 1200 && fallback.height == 600)
+precondition(landscape.width == 2580 && landscape.height == 1188)
+for size in [CGSize.zero, CGSize(width:1188,height:2580), CGSize(width:2868,height:1320)] {
+    let result = viewport(size,scale:0.66)
+    precondition(result.width.isFinite && result.height.isFinite && result.height > 0)
+    precondition(result.width > result.height && Int(result.width) % 2 == 0)
+}
 var spread = Spread()
 precondition(spread.ratio(0.2) == 1)
 precondition(spread.ratio(0.3) > 1)
