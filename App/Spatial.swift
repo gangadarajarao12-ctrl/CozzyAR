@@ -18,7 +18,7 @@ struct HandSample {
             if diff > 0.15 { extended += 1 }
             if diff < -0.04 { bent += 1 }
         }
-        if extended == 4 && (gap ?? 0) > 0.70 { return .palm }
+        if extended >= 3 && bent == 0 && (gap ?? 0) > 0.70 { return .palm }
         if bent >= 3 && extended == 0 { return .fist }
         return .neutral
     }
@@ -34,7 +34,8 @@ struct PoseHold {
     private var sent = false
     private var origin = Point2.zero
     mutating func update(_ next: PoseSign, point: Point2, now: Double) -> PoseSign? {
-        if sign != next || now-last > 0.26 || (!sent && simd_distance(point,origin) > 0.085) {
+        if next == .neutral && now-last < 0.105 { return nil }
+        if sign != next || now-last > 0.19 || (!sent && simd_distance(point,origin) > 0.115) {
             sign = next
             origin = point
             sent = false
@@ -120,9 +121,10 @@ enum Pads {
         case .game: row(["Restart","Switch","Done"],-0.35,0.67)
         case .gallery: row(["Previous","Expand","Next","Hide","Done"],-0.37,0.9)
         case .theater:
-            row(["Room","Orbit","Void","Sunset"],0.15,0.84)
-            row(["Less","More","Dim","Focus"],-0.05,0.84)
-            row(["Apps","Done"],-0.24,0.46)
+            row(["Room","Orbit","Void","Sunset"],0.17,0.87)
+            row(["Lake","Moon","Forest","Theater"],0.065,0.87)
+            row(["Less","More","Dim","Focus"],-0.105,0.87)
+            row(["Apps","Done"],-0.225,0.46)
         case .none: break
         }
         return result

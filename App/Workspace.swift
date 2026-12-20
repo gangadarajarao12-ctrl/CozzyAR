@@ -9,6 +9,10 @@ final class Workspace {
     var highlight: Int?
     var dirty = true, numbers = false
     var note = "", sceneName = ""
+    var pcTyping = false
+    #if targetEnvironment(simulator)
+    var demo:HandMotion?
+    #endif
     var round = StarRound()
     var pen = 0, strokes: [Stroke] = []
     var redraw = false, drawing = false
@@ -27,7 +31,15 @@ final class Workspace {
     var returned: [Panel:Point2] = [:]
     var lastTap: (Panel,Double)?
     var grabAt = Point2.zero, spinAt = Point2.zero
-    var lastPose = 0.0, controllerUntil = 0.0, heldSince = 0.0
+    var cover:Float = 1
+    var world = 0, source = 0
+    var transition:Float = 1
+    var opened = -10.0
+    var current = [Panel:Point2]()
+    var lastIdentity = 0
+    var latched:Point2?
+    var lastPointer = -10.0
+    var controllerUntil = 0.0, heldSince = 0.0
     var handPoint: Point2?
     var pointerDown = false
     var poseCommand: PoseSign?
@@ -55,9 +67,21 @@ final class Workspace {
         hint = text
         hintUntil = CACurrentMediaTime()+2.2
     }
+    func animated(_ id:Panel, _ target:Point2, _ dt:Float) -> Point2 {
+        let old = current[id] ?? target
+        let k:Float = movingPanel == id ? 46 : 16
+        let out = old+(target-old)*(1-exp(-dt*k))
+        current[id] = out
+        return out
+    }
     func set(_ next:Surface) {
+        opened = CACurrentMediaTime()
         surface = next
         keys = Pads.items(next,numbers:numbers)
+        if pcTyping && next == .keyboard {
+            keys.append(PadItem(label:"Enter",center:Point2(0.445,-0.255),half:Point2(0.053,0.047)))
+            keys.append(PadItem(label:"Tab",center:Point2(-0.445,-0.255),half:Point2(0.053,0.047)))
+        }
         dirty = true
         highlight = nil
         lastKey = nil
@@ -78,6 +102,23 @@ final class Workspace {
 }
 
 extension Studio {
+    func chooseScene(_ key:String) {
+        let worlds = ["Orbit","Void","Sunset","Lake","Moon","Forest","Theater"]
+        if key == "Room" || key == "Less" || key == "More" {
+            guard tracking.useAR else { ui.tell("Enable camera in Hands"); return }
+            ui.cover = key == "Room" ? 0 : max(0,min(1,ui.cover+(key == "More" ? 0.25 : -0.25)))
+        } else if let next = worlds.firstIndex(of:key) {
+            ui.source = ui.world
+            ui.world = next
+            ui.transition = next == ui.source ? 1 : 0
+            ui.cover = 1
+        }
+        ui.layout.immersive = ui.world == 2 ? ui.cover : 0
+        ui.sceneName = ui.cover == 0 ? "Room" : worlds[ui.world]
+        space = ui.cover == 0 ? .real : (ui.world == 1 ? .dark : .orbit)
+        tracking.room = tracking.useAR && min(ui.cover,ui.blend) < 1
+        ui.dirty = true
+    }
     var hasMain:Bool { cinema.loaded || streaming }
     func location(_ id:Panel) -> Point2 {
         if let p = ui.layout.centers[id] { return p }
@@ -121,6 +162,8 @@ extension Studio {
             guard !ui.photos.isEmpty else { openHandheld(.media); return }
             ui.updatePhoto(renderer)
         }
+        if next != .keyboard { ui.pcTyping = false }
+        if remote.down { releaseRemote() }
         ui.set(next)
         moving = false
         focused = nil
@@ -156,7 +199,10 @@ extension Studio {
         ui.note = UserDefaults.standard.string(forKey:"memo") ?? ""
         ui.sceneName = space.rawValue
         if !practice && !grid {
-            ui.blend = ui.layout.immersive
+            ui.world = space == .dark ? 1 : (ui.layout.immersive == 1 && space == .orbit ? 2 : 0)
+            ui.cover = space == .real ? 0 : 1
+            ui.blend = ui.cover
+            if ui.world == 2 { ui.sceneName = "Sunset" }
             if showAlbum && !streaming && !photos.isEmpty {
                 show(.gallery)
                 showAlbum = false
@@ -175,6 +221,15 @@ extension Studio {
     func command(_ key:String) {
         let now = CACurrentMediaTime()
         ui.dirty = true
+        if ui.surface == .keyboard && ui.pcTyping {
+            switch key {
+            case "123","ABC": ui.numbers.toggle(); ui.set(.keyboard)
+            case "Done": show(.none)
+            case "Erase","Enter","Space","Tab": pc.key(key)
+            default: pc.key(key.lowercased())
+            }
+            return
+        }
         if ui.surface == .keyboard {
             switch key {
             case "123","ABC": ui.numbers.toggle(); ui.set(.keyboard); return
@@ -200,10 +255,10 @@ extension Studio {
         case "Draw": show(.ink)
         case "Objects": show(.solid)
         case "Play": show(.game)
-        case "YouTube": openHandheld(.youtube)
-        case "Anime": openHandheld(.anime)
+        case "YouTube": openWeb(.youtube)
+        case "Anime": openWeb(.anime)
         case "Library": openHandheld(.media)
-        case "Web": openHandheld(.browser)
+        case "Web": openWeb(.browser)
         case "Hands": openHandheld(.hands)
         case "PC": openHandheld(.desktop)
         case "Note":
@@ -223,6 +278,7 @@ extension Studio {
             widget = location(.time)
             clock = !hasMain
             lens.scale = 1
+            chooseScene("Orbit")
             recenter()
             show(.none)
         case "Exit": leave()
@@ -242,15 +298,8 @@ extension Studio {
             }
         case "Expand": ui.wrapPhoto.toggle()
         case "Hide": ui.photo = false; ui.wrapPhoto = false; show(.none)
-        case "Room","Void","Orbit":
-            if key == "Room" && !tracking.useAR { ui.tell("Enable camera in Hands"); return }
-            space = key == "Room" ? .real : (key == "Orbit" ? .orbit : .dark)
-            tracking.room = space == .real
-            ui.layout.immersive = 0
-            ui.sceneName = space.rawValue
-        case "Sunset": ui.layout.immersive = 1
-        case "Less": ui.layout.immersive = max(0,ui.layout.immersive-0.2)
-        case "More": ui.layout.immersive = min(1,ui.layout.immersive+0.2)
+        case "Room","Void","Orbit","Sunset","Lake","Forest","Moon","Theater","Less","More":
+            chooseScene(key)
         case "Dim": ui.layout.dim.toggle()
         case "Focus":
             if hasMain { focusPanel(.movie); clock = false; hasNote = false; ui.photo = false }
@@ -262,23 +311,41 @@ extension Studio {
         }
     }
 
-    func preparePointer(_ now:Double) {
-        let seen = handOn && tracking.ready && !tracking.samples.isEmpty && now-tracking.lastHand < 0.26
-        if seen && ui.bones && (dock || moving || practice) && tracking.lastHand != ui.lastPose {
-            ui.lastPose = tracking.lastHand
-            renderer?.setImage(Glass.skeleton(tracking.samples),11)
+    func preparePointer(_ now:Double,_ dt:Float) {
+        tracking.drawStep(now,dt)
+        let pose = tracking.primary
+        let seen = handOn && tracking.ready && pose.alpha > 0
+        let art = renderer?.hands
+        art?.segments.removeAll(keepingCapacity:true)
+        if seen && (ui.bones || practice) {
+            let wire = practice || ui.blend < 0.12
+            let amount:Float = practice ? 1 : (wire ? 0 : min(1,ui.blend*1.42))
+            art?.add(pose,tracking.pinched,amount,wire)
+            art?.add(tracking.secondary,false,amount,wire)
         }
-        ui.handVisible = seen && ui.bones && (dock || moving || practice)
+        ui.handVisible = art?.segments.isEmpty == false
         if !practice && !grid && ui.fingers && now > ui.controllerUntil {
-            if seen, let pt = tracking.samples.first?.joints[8], tracking.samples.first?.sign != .fist {
-                let clipped = simd_clamp(pt,Point2(repeating:-0.66),Point2(repeating:0.66))
-                let old = ui.handPoint ?? clipped
-                // Retain the highlighted button through the brief closing motion.
-                let freeze = tracking.closing && (ui.highlight != nil || focused != nil)
-                let next = freeze ? old : old + (clipped-old)*0.54
-                ui.handPoint = next
-                pointer = next
-            } else if ui.handPoint != nil { ui.handPoint = nil; pointer = .zero }
+            if ui.lastIdentity != pose.resetID {
+                ui.lastIdentity = pose.resetID
+                ui.latched = nil
+                ui.pointerDown = false
+                ui.movingPanel = nil
+            }
+            if seen, now-pose.stamped[8] < 0.135, let pt = pose.rendered[8], tracking.lastSign != .fist {
+                let clipped = simd_clamp(pt,Point2(repeating:-0.72),Point2(repeating:0.72))
+                let lock = tracking.closing || ui.pendingPinch
+                if lock && ui.latched == nil && (ui.highlight != nil || focused != nil || streaming || browser != nil) {
+                    ui.latched = ui.handPoint
+                }
+                if !lock { ui.latched = nil }
+                pointer = ui.latched ?? clipped
+                ui.handPoint = pointer
+                ui.lastPointer = now
+            } else if now-ui.lastPointer > 0.17 {
+                ui.handPoint = nil
+                ui.latched = nil
+                pointer *= exp(-dt*10)
+            }
         }
         if !practice, let sign = ui.poseCommand {
             ui.poseCommand = nil
@@ -335,7 +402,10 @@ extension Studio {
     }
     func handleWorkspace(_ hit:Point2,ray:SIMD4<Float>,now:Double,dt:Float) {
         ui.lastHit = hit
-        ui.blend += (ui.layout.immersive-ui.blend)*min(1,dt*4)
+        ui.blend += (ui.cover-ui.blend)*(1-exp(-dt*6))
+        if abs(ui.blend-ui.cover)<0.003 { ui.blend = ui.cover }
+        tracking.room = tracking.useAR && min(ui.blend,ui.cover)<1
+        ui.transition = min(1,ui.transition+dt*2.6)
         let dimming = ui.layout.dim && (streaming || (cinema.video != nil && cinema.player.rate > 0))
         ui.dim += ((dimming ? Float(0.57) : 0)-ui.dim)*min(1,dt*4)
         if ui.surface != .none {
@@ -343,7 +413,6 @@ extension Studio {
             let i = ui.keys.firstIndex { $0.contains(point) }
             if ui.highlight != i {
                 ui.highlight = i
-                ui.dirty = true
                 ui.hoverSince = now
                 ui.fired = false
             }
@@ -356,9 +425,10 @@ extension Studio {
             }
         }
         guard active else { return }
+        if remoteEnabled && ui.surface == .none { processRemote(hit,now:now) }
         if ui.pendingPinch {
             ui.pendingPinch = false
-            if now-lastInput > 0.20 {
+            if now-lastInput > 0.15 {
                 if moving { moving = false; dock = true }
                 else if ui.surface == .none, dock,
                         let i = focused ?? (ui.lastSlot.flatMap { now-$0.1 < 0.13 ? $0.0 : nil }),actions.indices.contains(i) {
@@ -368,14 +438,14 @@ extension Studio {
             }
         }
         guard active else { return }
-        let heldPinch = tracking.usablePinch && now-tracking.lastHand < 0.22 && tracking.tips != nil
+        let heldPinch = tracking.usablePinch && now-tracking.lastHand < 0.145
         if ui.pointerDown && !heldPinch {
             ui.pointerDown = false
             ui.movingPanel = nil
             ui.drawing = false
         }
         if ui.pointerDown && heldPinch && abs(hit.x)<1.7 && abs(hit.y)<1.1 {
-            if let panel = ui.movingPanel, now-ui.heldSince > 0.16, simd_distance(ui.grabAt,hit) > 0.018 {
+            if let panel = ui.movingPanel, now-ui.heldSince > 0.105, simd_distance(ui.grabAt,hit) > 0.018 {
                 placePanel(panel,ui.drag.place(location(panel),at:hit))
                 ui.returned[panel] = nil
                 ui.lastTap = nil
@@ -401,11 +471,6 @@ extension Studio {
             ui.lastDraw = now
             if !ui.strokes.isEmpty { renderer?.setImage(Glass.sketch(ui.strokes),10) }
         }
-        #if targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("--skeleton") {
-            ui.handVisible = true
-        }
-        #endif
         if ui.dirty && ui.surface != .none {
             ui.dirty = false
             renderer?.setImage(Glass.panel(ui),9)

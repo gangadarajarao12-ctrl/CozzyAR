@@ -45,6 +45,7 @@ struct CozzyARApp: App {
                             studio.load(docs.appendingPathComponent("stereo.srt"))
                             studio.format = .side
                         }
+                        if args.contains("--webtest") { studio.webLaunch = .browser }
                         studio.start(test:args.contains("--grid") || args.contains("--offsets"))
                         if args.contains("--apps") { studio.checkWorkspace() }
                         if args.contains("--keys") { studio.show(.keyboard); studio.command("A") }
@@ -73,7 +74,10 @@ struct CozzyARApp: App {
                                     joints.append(Point2(x,y))
                                 }
                             }
-                            studio.renderer?.setImage(Glass.skeleton([HandSample(joints:joints,gap:1)]),11)
+                            var demo = HandMotion()
+                            demo.ingest(HandSample(joints:joints,gap:1),at:1)
+                            demo.tick(1.04,0.05)
+                            studio.ui.demo = demo
                         }
                         if args.contains("--ink") {
                             studio.clock = false
@@ -106,7 +110,14 @@ struct Headset: UIViewRepresentable {
         v.framebufferOnly = false
         #endif
         v.drawableSize = viewport(screen.nativeBounds.size,scale:0.9)
+        studio.stage = v
         v.delegate = studio
+        if let web = studio.webLaunch {
+            studio.webLaunch = nil
+            DispatchQueue.main.async { [weak studio] in
+                if let studio, studio.active { studio.openWeb(web) }
+            }
+        }
         v.preferredFramesPerSecond = 60
         v.clearColor = MTLClearColorMake(0,0,0,1)
         let tap = UITapGestureRecognizer(target:context.coordinator,action:#selector(Input.tap))
@@ -163,7 +174,7 @@ struct Launch:View {
                         Button { sheet = .help } label: { Image(systemName:"questionmark.circle").font(.title2) }.padding(.leading,6)
                     }.font(.subheadline.weight(.medium))
                     Spacer()
-                    Text("04   /   ORBITAL LOUNGE").tracking(2).font(.system(size:11,weight:.bold)).foregroundStyle(ice)
+                    Text("05   /   ORBITAL LOUNGE").tracking(2).font(.system(size:11,weight:.bold)).foregroundStyle(ice)
                     Text("Your private orbit").font(.system(size:min(52,geo.size.height*0.117),weight:.semibold,design:.rounded))
                     HStack(spacing:12) {
                         Button { proceed() } label: {
@@ -186,8 +197,8 @@ struct Launch:View {
                     }
                     Spacer()
                     HStack(spacing:9) {
-                        launchItem("YouTube","play.rectangle.fill") { sheet = .youtube }
-                        launchItem("Crunchyroll","sparkles.tv") { sheet = .anime }
+                        launchItem("YouTube","play.rectangle.fill") { studio.webLaunch = .youtube; proceed() }
+                        launchItem("Crunchyroll","sparkles.tv") { studio.webLaunch = .anime; proceed() }
                         launchItem("Library","folder.fill") { sheet = .media }
                         launchItem("Web","safari.fill") { sheet = .browser }
                         launchItem("PC screen","display") { sheet = .desktop }
@@ -220,10 +231,10 @@ struct Launch:View {
             #endif
         }
         .alert("Stay seated",isPresented:$consent) {
-            Button("Cancel",role:.cancel) { wantsTest = false; wantsStream = false; wantsHands = false; wantsApps = false }
+            Button("Cancel",role:.cancel) { studio.webLaunch = nil; wantsTest = false; wantsStream = false; wantsHands = false; wantsApps = false }
             Button("Continue") { accepted = true; proceed() }
         } message: {
-            Text("Use a clear seated space. Camera views may lag and lack depth. Stop if uncomfortable. Hold the screen or press Options to exit. Double-tap to recenter.")
+            Text("Use a clear seated space. Camera views may lag and lack depth. For web, check both pictures match before mounting. Exit on discomfort or a blank eye. Hold the screen or press Options to exit. Double-tap to recenter.")
         }
     }
     func proceed() {
@@ -402,12 +413,13 @@ struct HandsPanel: View {
                     Button(action:check) { Label("Test with rear camera",systemImage:"camera.viewfinder") }
                 }
             } footer: {
-                Text("Take the phone out of the headset. Hold it sideways with the port on the right. Show your whole hand to the back camera in good light. Bring the gold thumb and mint index dots together. Look for Pinch OK, then tap to exit.")
+                Text("Take the phone out of the headset. Hold it sideways with the port on the right. Show your whole hand to the back camera in good light. Follow the four prompts. Hold a palm, pinch until calibrated, open and pinch again, then make a fist. Tap to exit. The last number is hand scans per second.")
             }
             Section("In the headset") {
                 Toggle("Point with your index finger",isOn:$fingers)
-                Toggle("Show hand skeleton",isOn:$bones)
+                Toggle("Virtual hands in VR",isOn:$bones)
                 Text("Uncover the rear camera. Hold up a still open palm for Apps. Make a fist to dismiss. Point at a control, then pinch to select. Hold to drag a window, or pinch twice to focus and restore it. Turn off pointing to aim with your head.")
+                Button("Reset pinch calibration") { UserDefaults.standard.removeObject(forKey:"handThreshold5") }
                 Toggle("Resize with two pinches",isOn:$studio.lens.twoHands).disabled(!studio.lens.hands)
                 Toggle("Select with a 1.5 second gaze",isOn:$studio.lens.dwell)
             }
@@ -425,9 +437,9 @@ struct DesktopPanel:View {
     var body:some View {
         SheetBody(title:"PC screen • experimental") {
             Section("On the same private Wi-Fi") {
-                Text("Start the Cozzy AR companion on Windows. Choose whether to share Windows audio. Paste the private pairing line below. Keep your controller and any call microphone connected to the PC.")
+                Text("Start the Cozzy AR companion on Windows. Choose view only, CONTROL for optional mouse and typing, or VR for the experimental SteamVR driver. Paste the private pairing line below. Keep your controller and any call microphone connected to the PC.")
                 SecureField("Pairing line",text:$studio.pairing).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("View desktop",action:open).disabled(studio.pairing.isEmpty)
+                Button("Connect to PC",action:open).disabled(studio.pairing.isEmpty)
                 Text("For a floating YouTube screen or a video call, open it on your PC first. This shares the first monitor including notifications. Some content may be blank. The stream ends when you exit.").font(.footnote)
             }
         }
@@ -438,7 +450,8 @@ struct HelpPanel:View {
     var body:some View {
         SheetBody(title:"Quick guide") {
             Text("Keep the charging port on your right. Hold a still open palm for Apps. Point your index finger and pinch to select. Close your fist to hide controls. Grab a panel to drag and release to place. Double-pinch to bring it forward or send it back.")
-            Text("Apps → Cinema blends the room and sunset. Keys edits your floating note. Draw with a held pinch. Play switches between pointing and pinch games. More → Reset restores window positions. Anime opens Crunchyroll. Use the phone outside the headset for websites and file selection.")
+            Text("Apps → YouTube, Anime, or More → Web opens two views of one page. Find searches, Tab switches pages and Apps returns. Pinch to click or hold and swipe to scroll. If video is missing in either eye, exit. Use Web from the home screen for handheld browsing.")
+            Text("Apps → Cinema blends your room with a scene in 25% steps. Keys edits your floating note. Draw with a held pinch. Play switches between pointing and pinch games. More → Reset restores window positions. Anime opens Crunchyroll. Remove the viewer to use login forms or choose files.")
             Text("Tap away from the dock to hide or reveal it. Double-tap to recenter. Hold the screen to exit. Move follows your aim until you tap again. It moves the clock when visible, otherwise the movie.")
             Text("DualShock 4 • D-pad up opens Apps. Left and right adjust immersion. Left stick aims, × selects or toggles ink, ○ closes tools, △ recenters, □ plays or pauses. L1 and R1 resize. Options exits.")
             Text("Stay seated. Take off the headset before walking or using the Library, Web or PC setup screens. Stop if you feel dizzy or see double.")

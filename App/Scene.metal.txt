@@ -74,6 +74,87 @@ float3 solidColor(float3 bg, float3 origin, float3 direction, float4 control) {
     return saturate(tint*(0.38+0.63*max(0.0,dot(lamp,n)))+spec*0.55);
 }
 
+struct HandV { float4 position [[position]]; float2 p; float4 ab; float4 params; float4 style; };
+vertex HandV handVertex(uint v [[vertex_id]],uint i [[instance_id]],constant float4 *data [[buffer(0)]]) {
+    float4 ab=data[3*i], spec=data[3*i+1];
+    float2 extent=float2(spec.x*max(1.0,spec.y)+0.004);
+    float2 p=mix(min(ab.xy,ab.zw)-extent,max(ab.xy,ab.zw)+extent,float2(float(v&1),float(v>>1)));
+    return {float4(p/0.90,0.2,1.0),p,ab,spec,data[3*i+2]};
+}
+struct HandResult { float4 color [[color(0)]]; float z [[depth(any)]]; };
+fragment HandResult handPixel(HandV in [[stage_in]]) {
+    float2 u=in.ab.zw-in.ab.xy;
+    float t=saturate(dot(in.p-in.ab.xy,u)/max(dot(u,u),1e-6));
+    float2 delta=in.p-(in.ab.xy+u*t);
+    float r=in.params.x*mix(1.0,in.params.y,t);
+    float d=length(delta);
+    if (d>r) discard_fragment();
+    float3 n=float3(delta/r,sqrt(max(0.0,1.0-dot(delta,delta)/(r*r))));
+    float3 l=normalize(float3(-0.4,0.65,0.75));
+    float k=0.27+0.64*saturate(dot(n,l));
+    float3 tint=mix(float3(0.18,0.53,0.77),float3(0.5,1,0.92),in.style.y);
+    float3 lit=k*tint+float3(0.37,0.80,0.96)*pow(1.0-n.z,2.0)+0.39*pow(saturate(dot(n,normalize(l+float3(0,0,1)))),16.0);
+    if (in.style.x>0.5) lit+=0.27*smoothstep(0.65,1.0,t);
+    if (in.style.z>0.5) lit=float3(0.31,1.0,0.9);
+    float alpha=in.params.w*(1.0-smoothstep(r-0.002,r,d))*(in.style.z>0.5 ? 0.95 : 0.78);
+    return {float4(lit*alpha,alpha),0.25+in.params.z+n.z*r};
+}
+
+float grain(float2 p) {
+    float3 k=fract(p.xyx*float3(0.1031,0.1030,0.0973));
+    k+=dot(k,k.yzx+33.33);
+    return fract((k.x+k.y)*k.z);
+}
+float ridges(float a) {
+    return 0.09+0.038*sin(a*4.0)+0.033*cos(13*a)+0.017*sin(33*a)+0.012*cos(65*a)+0.006*sin(119*a);
+}
+float3 scenery(float3 d,int scene,texture2d<float> sky,float dark) {
+    constexpr sampler wrap(filter::linear,address::repeat,t_address::clamp_to_edge);
+    if (scene==0) return sky.sample(wrap,spherical(d)).rgb*(1.0-dark);
+    if (scene==1) return float3(0.005,0.008,0.02);
+    if (scene==2) return lagoon(d);
+    float a=atan2(d.x,-d.z);
+    float h=d.y;
+    if (scene==3) { // A lake with snow-lit peaks and a broken reflection.
+        float y=abs(h)+(h<0.0 ? 0.006*sin(455*h+sin(23*a)) : 0.0);
+        float m=0.02+1.58*ridges(a);
+        float3 col=mix(float3(0.98,0.76,0.63),float3(0.09,0.27,0.55),smoothstep(0.0,0.56,y));
+        if (y<m) col=mix(float3(0.09,0.19,0.32),float3(0.9,0.81,0.81),smoothstep(m*0.69,m*0.9,y+0.02*sin(a*81.0)));
+        if (y<ridges(-a)*0.65) col=float3(0.038,0.094,0.14);
+        return h<0.0 ? col*float3(0.35,0.64,0.75)+0.045*sin(539*h+sin(a*26)) : col;
+    }
+    if (scene==4) {
+        float sparkle=step(0.996,grain(floor(spherical(d)*float2(1650,820))));
+        float3 col=float3(0.012,0.018,0.045)+sparkle*0.89;
+        float2 e=float2(a-0.53,h-0.26);
+        float r=length(e);
+        if (r<0.10) col=mix(float3(0.07,0.42,0.83),float3(0.62,0.93,0.92),smoothstep(0.4,0.7,grain(floor(e*90))))*(0.9-6*e.x);
+        col+=float3(0.22,0.47,0.72)*exp(-65.0*abs(r-0.1));
+        if (h<ridges(a)*0.5-0.06) {
+            float dust=grain(floor(d.xz*1200));
+            col=float3(0.34,0.33,0.37)*(0.55+0.38*dust+0.20*sin(53*a+h*22));
+        }
+        return col;
+    }
+    if (scene==5) {
+        float3 col=mix(float3(0.46,0.68,0.55),float3(0.04,0.13,0.21),smoothstep(0.0,0.8,h));
+        for(int i=0;i<3;i++){
+            float u=(a*0.15915494+0.5)*float(85-i*24);
+            float top=(0.18+0.65*grain(float2(floor(u),float(i))))-float(i)*0.09;
+            float x=abs(fract(u)-0.5);
+            if (h<top && (x < (top-h)*(0.56+0.36*fract(h*15.0)) || x<0.03 || h<0.025-0.08*i))
+                col=float3(0.092,0.29,0.245)*(1.1-0.42*i)+max(0.0,h)*0.09;
+        }
+        return col;
+    }
+    float x=fract(a*16.0*0.15915494+0.5)-0.5;
+    float band=exp(-85*abs(abs(h)-0.34));
+    float3 col=float3(0.105,0.027,0.05)*(0.7+0.33*sin(x*38)+0.14*cos(x*93));
+    if(abs(a)<0.88 || abs(h)>0.34) col=float3(0.009,0.009,0.024);
+    if(h < -0.36) col+=float3(0.12,0.03,0.039)*smoothstep(0.3,0.6,fract(h*11.0));
+    return col+float3(1,0.44,0.14)*(band*0.4+0.7*exp(-abs(x)*40-abs(h-0.14)*23));
+}
+
 fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]],
     texture2d<float> sky [[texture(0)]], texture2d<float> film [[texture(1)]],
     texture2d<float> bar [[texture(2)]], texture2d<float> card [[texture(3)]],
@@ -113,7 +194,13 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
     float3 dir = normalize(p[0].xyz*uv.x + p[1].xyz*uv.y + p[2].xyz);
     float3 origin = p[3].xyz + p[0].xyz*eye*p[2].w;
     float3 color = float3(0.005,0.008,0.02);
-    if (p[6].x < 0.5) color = sky.sample(wrap,spherical(dir)).rgb * (1.0-p[4].w);
+    if (p[31].x > 0.5) {
+        // Remote compositor has already applied each camera's pose. Apply optical warp only once.
+        float2 tc=uv*float2(0.5,-0.5)+0.5;
+        if (any(tc<0) || any(tc>1)) return float4(0,0,0,1);
+        tc.x=clamp(tc.x,0.001,0.999)*0.5+(eye>0 ? 0.5 : 0.0);
+        return float4(film.sample(s,tc).rgb*mask,1.0);
+    }
     if (p[6].x > 1.5) {
         // ARKit's full-range bi-planar image in landscapeRight. Match the camera's calibrated projection.
         float2 c = p[9].zw + float2(uv.x,-uv.y)*p[9].xy;
@@ -123,7 +210,11 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
             color = saturate(float3(y+1.402*chroma.y,y-0.344136*chroma.x-0.714136*chroma.y,y+1.772*chroma.x));
         }
     }
-    if (p[17].x > 0.001) color = mix(color,lagoon(dir),p[17].x);
+    if (p[17].x > 0.001) {
+        float3 world=scenery(dir,int(p[26].x),sky,p[4].w);
+        if (p[26].z<0.999) world=mix(scenery(dir,int(p[26].y),sky,p[4].w),world,p[26].z);
+        color=mix(color,world,p[17].x);
+    }
     color *= 1.0 - p[17].y;
     float distance = p[5].z;
     float2 plane = (origin.xy + dir.xy * ((distance+origin.z)/max(0.001,-dir.z))) / distance;
@@ -207,16 +298,31 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
             float z = -dot(dir,p[25].xyz);
             ok = z>0.05;
             q = float2(dot(dir,p[23].xyz),dot(dir,p[24].xyz))/max(0.05,z);
-            color *= 0.38;
+            color *= mix(1.0,0.38,p[26].w);
         }
-        if (ok && all(abs(q)<0.60))
-            color = overlay(color,palette.sample(s,q*float2(1.0,-1.0)/1.2+0.5));
+        q /= 0.94+0.06*p[26].w;
+        if (ok && all(abs(q)<0.60)) {
+            float4 art=palette.sample(s,q*float2(1.0,-1.0)/1.2+0.5);
+            color=overlay(color,art*p[26].w);
+        }
+        if (ok && p[27].z>0.0) {
+            float2 h=q-p[27].xy;
+            float edge=p[28].x>0.5 ? length(h)-p[27].z : boxSDF(h,p[27].zw,0.018);
+            float t=(0.28*(1.0-smoothstep(-0.006,0.0,edge))+0.66*(1.0-smoothstep(0.002,0.005,abs(edge))));
+            color=mix(color,float3(0.42,1,0.88),t*p[28].y);
+        }
+    }
+    if (front && p[7].z>0 && p[29].z>0) {
+        float edge=boxSDF(plane-p[29].xy,float2(0.069,0.078),0.04);
+        color=mix(color,float3(0.25,1,0.84),0.27*(1.0-smoothstep(0.0,0.005,edge))+0.66*(1.0-smoothstep(0.001,0.004,abs(edge))));
     }
     if (p[16].y>0.5 && all(abs(uv)<0.9))
         color = overlay(color,bones.sample(s,uv*float2(1.0,-1.0)/1.8+0.5));
     if (p[8].z > 0.5) {
         float2 a = uv - p[10].xy + float2(eye*p[2].w/distance,0);
-        float ring = abs(length(a)-0.014);
+        float tap=p[28].z;
+        float ring = abs(length(a)-(0.014+tap*0.024-p[15].w*0.004));
+        color+=float3(0.18,0.8,0.68)*tap*exp(-55*length(a));
         float3 tint = mix(float3(1), float3(0.20,1.0,0.76), p[8].w);
         color = mix(color,tint,1.0-smoothstep(0.0015,0.0035,ring));
         if (length(a)<0.004 + 0.008*p[10].z) color = tint;
@@ -224,9 +330,12 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
     if (p[15].y > 0.5) {
         float thumb = length(uv - p[14].xy), index = length(uv - p[14].zw);
         float rim = min(thumb,index);
+        color += float3(0.21,0.94,0.76)*exp(-62*rim)*p[28].w;
+        float3 initial=color;
         color = mix(color,float3(0.01,0.04,0.07),1.0-smoothstep(0.017,0.021,rim));
         float3 tint = index < thumb ? float3(0.28,1,0.84) : float3(1,0.77,0.28);
         color = mix(color,p[15].w > 0.5 ? float3(1) : tint,1.0-smoothstep(0.010,0.014,rim));
+        color=mix(initial,color,p[28].w);
     }
     if (p[15].x > 0.5) {
         float extent = p[15].z > 0.5 ? 0.55 : 0.315;

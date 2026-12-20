@@ -1,0 +1,176 @@
+import Foundation
+import simd
+
+// Sampling and drawing have independent clocks. A stale observation may fade
+// visually, but cannot fire a command or keep an interaction alive indefinitely.
+struct Grip {
+    private(set) var closed = false
+    private(set) var closing = false
+    private var previous = -10.0, candidate = -10.0
+    private var armed = true
+    var threshold:Float = 0.36
+    var lastGood:Double { previous }
+    mutating func release(requireOpen:Bool = true) {
+        candidate = -10
+        armed = !requireOpen
+        closed = false
+        closing = false
+    }
+    mutating func sample(_ gap:Float?, at t:Double) -> Bool {
+        if t-previous > 0.16 { release(requireOpen:previous >= 0) }
+        guard let gap, gap.isFinite, gap >= 0, t > previous else { return false }
+        previous = t
+        if gap > threshold+0.17 { release(requireOpen:false); return false }
+        guard armed && !closed else { return false }
+        closing = gap < threshold+0.09
+        guard gap < threshold else {
+            if !closing { candidate = -10 }
+            return false
+        }
+        if t-candidate > 0.115 { candidate = t; return false }
+        guard t-candidate >= 0.014 else { return false }
+        closed = true
+        closing = false
+        armed = false
+        return true
+    }
+}
+
+// Closer fingers can occlude each other for one frame. Keep each landmark
+// independently for a short interval, without using extrapolated joints for input.
+struct HandMotion {
+    var target = [Point2?](repeating:nil,count:21)
+    var rendered = [Point2?](repeating:nil,count:21)
+    var stamped = [Double](repeating:-10,count:21)
+    var last = -10.0
+    var alpha: Float = 0
+    var resetID = 0
+    mutating func ingest(_ observation:HandSample, at now:Double) {
+        guard now > last, observation.joints.count == 21 else { return }
+        let changed = now-last > 0.23 || (observation.joints[0].flatMap { p in
+            target[0].map { simd_distance(p,$0) > 0.32 }
+        } ?? false)
+        if changed {
+            let id = resetID+1
+            self = HandMotion()
+            resetID = id
+        }
+        for i in 0..<21 {
+            guard let p = observation.joints[i], p.x.isFinite && p.y.isFinite else { continue }
+            let old = target[i] ?? p
+            let diff = simd_distance(old,p)
+            let a = min(Float(1),0.29+diff*16)
+            target[i] = old + (p-old)*a
+            stamped[i] = now
+        }
+        last = now
+    }
+    mutating func tick(_ time:Double, _ dt:Float) {
+        let age = time-last
+        let fade = max(0,min(1,Float((0.275-age)/0.15)))
+        alpha = min(fade,alpha + dt*20)
+        guard alpha > 0 else { return }
+        for i in 0..<21 {
+            guard let goal = target[i], time-stamped[i] < (age > 0.1 ? 0.28 : 0.14) else {
+                rendered[i] = nil
+                continue
+            }
+            let old = rendered[i] ?? goal
+            let follow = min(98,40+simd_distance(old,goal)*750)
+            rendered[i] = old+(goal-old)*(1-exp(-follow*dt))
+        }
+    }
+    var tips:SIMD4<Float>? {
+        guard alpha > 0, let a = rendered[4], let b = rendered[8] else { return nil }
+        return SIMD4(a.x,a.y,b.x,b.y)
+    }
+}
+
+struct GestureCoach {
+    var step = 0, pinches = 0
+    var message = "", until = -10.0
+    var gaps = [Float]()
+    var calibrated:Float?
+    mutating func observe(_ gap:Float?, at time:Double) {
+        guard step == 1, let gap, gap >= 0, gap < 0.43 else { return }
+        gaps.append(gap)
+        if gaps.count >= 8 {
+            let median = gaps.sorted()[gaps.count/2]
+            calibrated = min(0.45,max(0.29,median+0.14))
+            step = 2
+            message = "Calibrated  ·  Open fingers"
+            until = time+0.9
+        }
+    }
+    mutating func pose(_ sign:PoseSign, _ t:Double) {
+        if sign == .palm && step == 0 { step = 1 }
+        if sign == .fist && step == 3 { step = 4 }
+        message = sign == .palm ? "Palm OK" : "Fist OK"
+        until = t+0.55
+    }
+    mutating func pinch(_ t:Double) {
+        pinches += 1
+        if step == 2 { step = 3 }
+        if step != 1 { message = "Pinch OK  ·  \(pinches)"; until = t+0.7 }
+    }
+    func instruction(_ now:Double) -> String {
+        if now < until { return message }
+        return ["1/4  ·  Hold open palm","2/4  ·  Hold pinch to calibrate","3/4  ·  Open, then pinch","4/4  ·  Hold a fist","Ready  ·  Tap to finish"][step]
+    }
+}
+
+struct Performance {
+    var frames = 0, last = 0.0, fps = 0, scans = 0, lastScans = 0
+    var slow = 0, fast = 0, reduced = false
+    mutating func tick(_ now:Double, _ count:Int) {
+        if last == 0 { last = now }
+        frames += 1
+        let elapsed = now-last
+        if elapsed >= 1 {
+            fps = Int((Double(frames)/elapsed).rounded())
+            scans = Int((Double(count-lastScans)/elapsed).rounded())
+            slow = fps < 48 ? slow+1 : 0
+            fast = fps > 56 ? fast+1 : 0
+            if slow >= 2 { reduced = true }
+            if fast >= 7 { reduced = false }
+            lastScans = count
+            frames = 0
+            last = now
+        }
+    }
+}
+
+struct ScrollGesture {
+    var anchor:Point2?
+    var started = 0.0
+    mutating func update(_ p:Point2?, _ now:Double) -> Int {
+        guard let p else { anchor = nil; return 0 }
+        guard let start = anchor, now-started < 0.46 else { anchor = p; started = now; return 0 }
+        let delta = p-start
+        if abs(delta.y)>0.12 && abs(delta.x)<0.085 && now-started > 0.06 {
+            anchor = nil
+            return delta.y > 0 ? 1 : -1
+        }
+        return 0
+    }
+}
+
+func searchDestination(_ query:String,site:String) -> URL? {
+    let value = query.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !value.isEmpty else { return nil }
+    if value.contains("://") || (!value.contains(" ") && value.contains(".")) {
+        let raw = value.contains("://") ? value : "https://"+value
+        guard let u = URLComponents(string:raw), u.scheme == "https", u.user == nil,
+              u.password == nil, let host = u.host, !host.isEmpty else { return nil }
+        return u.url
+    }
+    let target:(String,String)
+    switch site {
+    case "youtube": target = ("https://m.youtube.com/results","search_query")
+    case "anime": target = ("https://www.crunchyroll.com/search","q")
+    default: target = ("https://duckduckgo.com/","q")
+    }
+    var u = URLComponents(string:target.0)
+    u?.queryItems = [URLQueryItem(name:target.1,value:value)]
+    return u?.url
+}

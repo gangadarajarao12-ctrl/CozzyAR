@@ -172,3 +172,51 @@ for custom in [false,true] {
     precondition(hypot(left.width/2,left.height/2) < CGFloat(lenses.parameters(aspect:nativeAspect).z)*unit)
 }
 print("PASS YouTube link validation, single-player viewport bounds and both adjusted optical centers")
+
+var grip = Grip()
+precondition(!grip.sample(0.8,at:0))
+precondition(!grip.sample(0.20,at:0.032))
+precondition(!grip.sample(nil,at:0.065))
+precondition(grip.sample(0.22,at:0.099))
+precondition(!grip.sample(0.15,at:0.135))
+precondition(grip.closed)
+precondition(!grip.sample(nil,at:0.38))
+precondition(!grip.closed)
+for t in 1...4 { precondition(!grip.sample(0.15,at:0.4+Double(t)*0.032)) }
+precondition(!grip.sample(0.8,at:0.60))
+precondition(!grip.sample(0.22,at:0.64))
+precondition(grip.sample(0.18,at:0.68))
+var coach = GestureCoach()
+coach.pose(.palm,1)
+for i in 0..<8 { coach.observe(0.25,at:2+Double(i)*0.033) }
+precondition(coach.step == 2 && abs((coach.calibrated ?? 0)-0.39) < 0.001)
+coach.pinch(3)
+coach.pose(.fist,4)
+precondition(coach.step == 4)
+var motion = HandMotion()
+sample.joints[0] = .zero
+sample.joints[8] = Point2(0.12,0.03)
+motion.ingest(sample,at:1)
+motion.tick(1.04,0.05)
+let fixed = motion.rendered[8]
+precondition(fixed != nil && motion.alpha == 1)
+sample.joints[8] = nil
+motion.ingest(sample,at:1.06)
+motion.tick(1.09,0.05)
+precondition(motion.rendered[8] == fixed)
+motion.tick(1.25,0.05)
+precondition(motion.alpha>0 && motion.alpha<1)
+motion.tick(1.36,0.03)
+precondition(motion.alpha==0)
+var swipe = ScrollGesture()
+precondition(swipe.update(.zero,0)==0 && swipe.update(Point2(0,0.17),0.11)==1)
+precondition(searchDestination("the sea",site:"youtube")?.host == "m.youtube.com")
+precondition(searchDestination("file:///x",site:"browser") == nil)
+precondition(searchDestination("https://tom@example.com",site:"browser") == nil)
+precondition(searchDestination("example.com",site:"browser")?.host == "example.com")
+var perfCheck = Performance()
+for n in 0...150 { perfCheck.tick(1+Double(n)*0.025,n) }
+precondition(perfCheck.reduced)
+for n in 0...550 { perfCheck.tick(5+Double(n)/60,n+151) }
+precondition(!perfCheck.reduced)
+print("PASS hand fade, pinch recovery, repeat suppression, coach, swipes, HTTPS search, load reduction")

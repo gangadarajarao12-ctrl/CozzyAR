@@ -18,10 +18,11 @@ cp "$container"/Documents/raw.png build/raw.png
 grep -q rendered "$container"/Documents/render-state
 grep -q verified "$container"/Documents/render-state
 cp Tests/stereo.* "$container"/Documents/
-for mode in apps movie grid offsets keys solids play photo ink theater skeleton; do
+for mode in apps movie grid offsets keys solids play photo ink theater skeleton webtest; do
     xcrun simctl launch --terminate-running-process "$udid" app.cozzyar.personal --preview "--$mode"
     sleep 9
     xcrun simctl io "$udid" screenshot "build/$mode.png"
+    if [[ "$mode" == webtest ]]; then grep -q "PASS interactive web" "$container"/Documents/web-check; fi
     if [[ "$mode" == apps ]]; then cat "$container"/Documents/workspace-result; fi
 done
 xcrun simctl launch --terminate-running-process "$udid" app.cozzyar.personal --hands-panel

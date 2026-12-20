@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-swiftc App/OrbitLogic.swift App/Spatial.swift Tests/main.swift -o build/test-logic
+swiftc App/OrbitLogic.swift App/Spatial.swift App/Motion.swift Tests/main.swift -o build/test-logic
 build/test-logic
 if xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
     cp App/Scene.metal.txt build/Scene.metal

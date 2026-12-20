@@ -10,36 +10,6 @@ extension Glass {
     static func canvas(_ point:Point2, _ side:CGFloat, _ span:CGFloat) -> CGPoint {
         CGPoint(x:side*(0.5+CGFloat(point.x)/span),y:side*(0.5-CGFloat(point.y)/span))
     }
-    static func skeleton(_ samples:[HandSample]) -> UIImage {
-        draw(CGSize(width:768,height:768)) {
-            for (i,hand) in samples.enumerated() {
-                let color:UIColor = i == 0 ? .systemMint : .systemOrange
-                let joints = hand.joints.map { $0.map { canvas($0,768,1.8) } }
-                let path = UIBezierPath()
-                for j in 1..<21 {
-                    let parent = (j-1)%4 == 0 ? 0 : j-1
-                    if let a = joints[parent], let b = joints[j] {
-                        path.move(to:a)
-                        path.addLine(to:b)
-                    }
-                }
-                for j in [5,9,13] {
-                    if let a = joints[j], let b = joints[j+4] { path.move(to:a); path.addLine(to:b) }
-                }
-                path.lineCapStyle = .round
-                UIColor.black.withAlphaComponent(0.42).setStroke()
-                path.lineWidth = 5
-                path.stroke()
-                color.withAlphaComponent(0.8).setStroke()
-                path.lineWidth = 2.3
-                path.stroke()
-                UIColor.white.setFill()
-                for p in joints.compactMap({$0}) {
-                    UIBezierPath(ovalIn:CGRect(x:p.x-2.5,y:p.y-2.5,width:5,height:5)).fill()
-                }
-            }
-        }
-    }
     static func sketch(_ lines:[Stroke]) -> UIImage {
         draw(CGSize(width:1024,height:1024)) {
             for line in lines {
@@ -74,13 +44,13 @@ extension Glass {
                 heading(ui.surface == .ring ? "COZZY   /   APPS" : "MORE",438,28)
             case .keyboard:
                 plate(CGRect(x:75,y:235,width:1050,height:690),65,dim)
-                heading("QUICK NOTE    /    \(ui.note.count) OF 180",263,27)
-                heading(ui.note.isEmpty ? "Point and pinch to type" : String(ui.note.suffix(32)),334,45)
+                heading(ui.pcTyping ? "PC KEYBOARD" : "QUICK NOTE    /    \(ui.note.count) OF 180",263,27)
+                heading(ui.pcTyping ? "Typing on Windows" : ui.note.isEmpty ? "Point and pinch to type" : String(ui.note.suffix(32)),334,45)
             case .theater:
                 plate(CGRect(x:107,y:220,width:986,height:735),72,dim)
                 heading("CINEMA    /    \(ui.sceneName.uppercased())",275)
-                heading("Sunset \(Int(ui.layout.immersive * 100))%     ·     Auto dim \(ui.layout.dim ? "on" : "off")",527,35)
-                heading("Less and More blend the sunset into the scene",732,28)
+                heading("Immersion  \(Int(ui.cover * 100))%     ·     Auto dim \(ui.layout.dim ? "on" : "off")",584,27)
+                heading("Less and More blend your room with the scene",892,25)
             case .game,.ink,.solid:
                 plate(CGRect(x:199,y:190,width:802,height:86),42,dim)
                 let g = ui.round
@@ -105,7 +75,7 @@ extension Glass {
                 let at = canvas(key.center,1200,1.2)
                 let dx = CGFloat(key.half.x)*1000, dy = CGFloat(key.half.y)*1000
                 let rect = CGRect(x:at.x-dx,y:at.y-dy,width:2*dx,height:2*dy)
-                let hover = ui.highlight == i
+                let hover = false // Hover and press feedback are drawn by Metal.
                 let foreground: UIColor = hover ? dim : .white
                 let accent = key.label == "Color" ? hues[ui.pen] : hues[i % hues.count]
                 if key.round {

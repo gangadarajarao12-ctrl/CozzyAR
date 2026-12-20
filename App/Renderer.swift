@@ -12,6 +12,7 @@ final class Renderer {
     let gpu: MTLDevice
     let queue: MTLCommandQueue
     let pipeline: MTLRenderPipelineState
+    let hands:HandRenderer
     var textures: [MTLTexture]
     var cache: CVMetalTextureCache?
     private let slots = DispatchSemaphore(value:2)
@@ -30,6 +31,7 @@ final class Renderer {
         let compile = MTLCompileOptions()
         compile.fastMathEnabled = false
         let library = try device.makeLibrary(source: String(contentsOf:url,encoding:.utf8),options:compile)
+        hands = try HandRenderer(device,library)
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = library.makeFunction(name:"orbitVertex")
         desc.fragmentFunction = library.makeFunction(name:"orbitPixel")
@@ -90,7 +92,12 @@ final class Renderer {
     func draw(_ view: MTKView, _ values: [SIMD4<Float>]) {
         defer { refs.removeAll(keepingCapacity:true) }
         guard slots.wait(timeout:.now()) == .success else { return }
-        guard let buffer = queue.makeCommandBuffer(),let pass = view.currentRenderPassDescriptor,
+        guard let buffer = queue.makeCommandBuffer() else { slots.signal(); return }
+        if !hands.segments.isEmpty {
+            hands.encode(buffer)
+            textures[11] = hands.color
+        }
+        guard let pass = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,let encoder = buffer.makeRenderCommandEncoder(descriptor:pass) else {
             slots.signal()
             return

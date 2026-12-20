@@ -2,8 +2,9 @@ import UIKit
 import AVFoundation
 import CryptoKit
 import Security
+import simd
 
-// Read-only desktop viewer. Trust only the ephemeral host certificate paired out of band.
+// The PC explicitly opts into input or VR for one session. Trust only the ephemeral host certificate paired out of band.
 final class DesktopLink: NSObject, URLSessionDelegate, @unchecked Sendable {
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
@@ -14,6 +15,29 @@ final class DesktopLink: NSObject, URLSessionDelegate, @unchecked Sendable {
     private var soundError = false
     var aspect:Float = 16.0/9
     var last = 0.0
+    private(set) var control = false, vr = false
+    private var previousPose = -10.0
+    private var sending = false
+    func key(_ label:String) {
+        guard control else { return }
+        task?.send(.string("key:"+label)) { _ in }
+    }
+    func command(_ name:String,at p:SIMD2<Float>) {
+        guard control, (0...1).contains(p.x), (0...1).contains(p.y) else { return }
+        task?.send(.string("\(name):\(Int(p.x*65535)):\(Int(p.y*65535))")) { _ in }
+    }
+    func sendPose(_ m:simd_float4x4,now:Double) {
+        guard vr, let ws = task, !sending, now-previousPose > 0.011 else { return }
+        let q = simd_quatf(m).vector, p = m.columns.3
+        let data = [q.w,q.x,q.y,q.z,p.x,p.y,p.z].map { String($0) }.joined(separator:",")
+        previousPose = now
+        sending = true
+        ws.send(.string("pose:"+data)) { [weak self] _ in
+            DispatchQueue.main.async { self?.sending = false }
+        }
+    }
+    private let decode = DispatchQueue(label:"cozzy.desktop.decode",qos:.userInitiated)
+    private var decoding = false
     private var failure: ((String) -> Void)?
 
     func connect(_ code:String, failed:@escaping (String)->Void) throws {
@@ -61,6 +85,13 @@ final class DesktopLink: NSObject, URLSessionDelegate, @unchecked Sendable {
         ws.receive { [weak self,weak ws] result in
             DispatchQueue.main.async {
                 guard let self,let ws,self.task === ws else { return }
+                if case .success(.string(let mode)) = result, mode == "CONTROL5" || mode == "VR5" {
+                    self.control = mode == "CONTROL5"
+                    self.vr = mode == "VR5"
+                    self.last = CACurrentMediaTime()
+                    self.receive(ws)
+                    return
+                }
                 if case .success(.data(let packet)) = result, let frames = AudioPacket.frames(packet) {
                     if !self.soundError {
                         do {
@@ -73,13 +104,24 @@ final class DesktopLink: NSObject, URLSessionDelegate, @unchecked Sendable {
                     self.receive(ws)
                     return
                 }
-                guard case .success(.data(let d)) = result, let image = UIImage(data:d) else {
+                guard case .success(.data(let d)) = result, d.starts(with:[0xff,0xd8]) else {
                     self.failure?("PC stream closed. Check the pairing line and restart the companion.")
                     return
                 }
-                self.aspect = Float(image.size.width/max(1,image.size.height))
-                self.pending = image
-                self.last = CACurrentMediaTime()
+                if !self.decoding && self.pending == nil {
+                    self.decoding = true
+                    self.decode.async { [weak self,weak ws] in
+                        let image = UIImage(data:d)?.preparingForDisplay()
+                        DispatchQueue.main.async {
+                            guard let self, let ws, self.task === ws else { return }
+                            self.decoding = false
+                            guard let image else { return }
+                            self.aspect = Float(image.size.width/max(1,image.size.height))
+                            self.pending = image
+                            self.last = CACurrentMediaTime()
+                        }
+                    }
+                }
                 self.receive(ws)
             }
         }
@@ -96,6 +138,11 @@ final class DesktopLink: NSObject, URLSessionDelegate, @unchecked Sendable {
         audio?.stop()
         audio = nil
         soundError = false
+        decoding = false
+        previousPose = -10
+        sending = false
+        control = false
+        vr = false
     }
 }
 

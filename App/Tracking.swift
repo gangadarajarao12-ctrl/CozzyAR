@@ -7,14 +7,31 @@ final class Tracking: NSObject, ARSessionDelegate {
     let ar = ARSession()
     let motion = CMMotionManager()
     private var reference: simd_float4x4?
-    private var hand = PinchFilter()
+    private var hand = Grip()
+    private let request = VNDetectHumanHandPoseRequest()
+    var primary = HandMotion(), secondary = HandMotion()
+    var coach = GestureCoach()
+    var coaching = false, constrained = false
+    var scans = 0
+    var lastSign = PoseSign.neutral
+    var threshold:Float {
+        let t = UserDefaults.standard.float(forKey:"handThreshold5")
+        return (0.29...0.45).contains(t) ? t : 0.36
+    }
+    func drawStep(_ now:Double,_ dt:Float) {
+        primary.tick(now,dt)
+        secondary.tick(now,dt)
+        if now-hand.lastGood > 0.145 && (hand.closed || hand.closing) {
+            hand.release()
+            closing = false
+        }
+    }
     private var spread = Spread()
     var twoHands = false
-    var lightweight = true
     var stationary = false
     private var position = RoomPosition()
     var samples: [HandSample] = []
-    var tips: SIMD4<Float>? { samples.first?.tips }
+    var tips: SIMD4<Float>? { primary.tips }
     private var poseHold = PoseHold()
     var signalPose: ((PoseSign)->Void)?
     var closing = false
@@ -79,7 +96,14 @@ final class Tracking: NSObject, ARSessionDelegate {
         lastHand = 0
         last = 0
         available = false
-        hand = PinchFilter()
+        hand = Grip()
+        hand.threshold = threshold
+        primary = HandMotion()
+        secondary = HandMotion()
+        coach = GestureCoach()
+        scans = 0
+        lastSign = .neutral
+        constrained = false
         spread = Spread()
         center()
     }
@@ -116,7 +140,8 @@ final class Tracking: NSObject, ARSessionDelegate {
         transform.columns.3 = SIMD4(position.offset,1)
     }
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard scanning, !busy, frame.timestamp - last >= (lightweight ? 0.075 : 0.05) else { return }
+        let interval:Double = constrained ? 0.048 : 0.031
+        guard scanning, !busy, frame.timestamp-last >= interval else { return }
         busy = true
         last = frame.timestamp
         let run = generation
@@ -125,7 +150,8 @@ final class Tracking: NSObject, ARSessionDelegate {
         let allowPair = twoHands
         let calibration = Self.intrinsics(frame)
         visionQueue.async { [weak self] in
-            let detection = try? Self.detect(image,allowPair,calibration)
+            guard let detector = self?.request else { return }
+            let detection = autoreleasepool { try? Self.detect(image,allowPair,calibration,detector) }
             let pair = detection?.pair
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -133,35 +159,70 @@ final class Tracking: NSObject, ARSessionDelegate {
                 guard self.generation == run, CACurrentMediaTime()-captured < 0.25 else { return }
                 self.visionError = detection == nil
                 self.lastScan = captured
+                self.scans += 1
                 var readings = detection?.hands ?? []
                 if readings.count == 2, let prev = self.samples.first?.joints[0] {
                     if let a = readings[0].joints[0], let b = readings[1].joints[0],
                        simd_distance(prev,b) < simd_distance(prev,a) { readings.reverse() }
                 }
-                self.samples = readings
-                self.closing = (readings.first?.gap ?? 1) < 0.40 && !self.hand.closed
-                let primary = readings.first
-                if primary != nil { self.lastHand = captured }
-                let signal = primary?.gap
-                let sign = primary?.sign ?? .neutral
-                if let held = self.poseHold.update(sign,point:primary?.joints[9] ?? .zero,now:captured) {
-                    self.signalPose?(held)
-                }
-                if sign == .fist {
-                    self.closing = false
-                    _ = self.hand.sample(1)
-                    return
-                }
-                let factor = self.spread.ratio(pair)
-                if pair != nil {
-                    _ = self.hand.sample(1)
-                    self.suppressUntil = CACurrentMediaTime()+0.45
-                    self.zoom?(factor)
-                }
-                guard CACurrentMediaTime() > self.suppressUntil else { return }
-                if self.hand.sample(signal) { self.select?() }
+                self.observe(readings,pair:pair,at:captured)
             }
         }
+    }
+    func observe(_ readings:[HandSample], pair:Float?, at captured:Double) {
+        samples = readings
+        guard let sample = readings.first else {
+            if captured-lastHand > 0.145 {
+                hand.release()
+                closing = false
+                lastSign = .neutral
+                _ = spread.ratio(nil)
+            }
+            return
+        }
+        let identity = primary.resetID
+        primary.ingest(sample,at:captured)
+        if identity > 0 && identity != primary.resetID {
+            hand.release()
+            poseHold = PoseHold()
+            _ = spread.ratio(nil)
+        }
+        if readings.count > 1 { secondary.ingest(readings[1],at:captured) }
+        lastHand = captured
+        let sign = sample.sign
+        lastSign = sign
+        if pair != nil {
+            poseHold = PoseHold()
+            hand.release()
+            closing = false
+            suppressUntil = captured+0.23
+            zoom?(spread.ratio(pair))
+            return
+        }
+        _ = spread.ratio(nil)
+        if let held = poseHold.update(sign,point:sample.joints[9] ?? .zero,now:captured) {
+            if coaching { coach.pose(held,captured) } else { signalPose?(held) }
+        }
+        if sign == .fist && (sample.gap ?? 1) > hand.threshold {
+            closing = false
+            hand.release()
+            return
+        }
+        if coaching && sign != .fist {
+            let was = coach.calibrated
+            coach.observe(sample.gap,at:captured)
+            if was == nil, let t = coach.calibrated {
+                hand.threshold = t
+                UserDefaults.standard.set(t,forKey:"handThreshold5")
+                hand.release()
+            }
+        }
+        guard captured > suppressUntil else { return }
+        if hand.sample(sample.gap,at:captured) {
+            if coaching { coach.pinch(captured) }
+            select?()
+        }
+        closing = hand.closing
     }
     static func intrinsics(_ frame: ARFrame) -> SIMD4<Float> {
         let k = frame.camera.intrinsics
@@ -169,9 +230,8 @@ final class Tracking: NSObject, ARSessionDelegate {
         let h = Float(CVPixelBufferGetHeight(frame.capturedImage))
         return SIMD4(k[0].x/w,k[1].y/h,k[2].x/w,k[2].y/h)
     }
-    static func detect(_ image: CVPixelBuffer,_ two:Bool,_ k:SIMD4<Float>) throws
+    static func detect(_ image: CVPixelBuffer,_ two:Bool,_ k:SIMD4<Float>,_ req:VNDetectHumanHandPoseRequest) throws
         -> (hands:[HandSample],pair:Float?) {
-        let req = VNDetectHumanHandPoseRequest()
         req.maximumHandCount = two ? 2 : 1
         let handler = VNImageRequestHandler(cvPixelBuffer:image,orientation:.up,options:[:])
         try handler.perform([req])
@@ -189,15 +249,15 @@ final class Tracking: NSObject, ARSessionDelegate {
             .ringMCP,.ringPIP,.ringDIP,.ringTip,.littleMCP,.littlePIP,.littleDIP,.littleTip]
         let points = hands.compactMap { obs -> HandSample? in
             guard let pts = try? obs.recognizedPoints(.all),
-                  let c = pts[.wrist], let d = pts[.indexMCP], c.confidence > 0.35, d.confidence > 0.35 else { return nil }
+                  let c = pts[.wrist], let d = pts[.indexMCP], c.confidence > 0.22, d.confidence > 0.22 else { return nil }
             let span = length(c,d)
-            guard span > 0.045 else { return nil }
+            guard span > 0.034 else { return nil }
             let joints = names.map { name -> Point2? in
-                guard let point = pts[name], point.confidence > 0.30 else { return nil }
+                guard let point = pts[name], point.confidence > 0.23 else { return nil }
                 return ray(point)
             }
             var gap: Float?
-            if let a = pts[.thumbTip], let b = pts[.indexTip], min(a.confidence,b.confidence) > 0.42 {
+            if let a = pts[.thumbTip], let b = pts[.indexTip], min(a.confidence,b.confidence) > 0.32 {
                 gap = length(a,b)/span
             }
             return HandSample(joints:joints,gap:gap)
