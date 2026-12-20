@@ -1,0 +1,298 @@
+import SwiftUI
+import MetalKit
+import WebKit
+import UniformTypeIdentifiers
+import GameController
+
+@main
+struct CozzyARApp: App {
+    @StateObject private var studio = Studio()
+    var body: some Scene {
+        WindowGroup {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if studio.active {
+                    Headset(studio:studio).ignoresSafeArea().persistentSystemOverlays(.hidden)
+                } else {
+                    Launch(studio:studio)
+                }
+            }
+            .preferredColorScheme(.dark)
+            .onAppear {
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--preview") {
+                    DispatchQueue.main.asyncAfter(deadline:.now()+1) {
+                        studio.lens.hands = false
+                        studio.start()
+                    }
+                }
+                #endif
+            }
+            .statusBarHidden(true)
+            .alert("Cozzy AR",isPresented:Binding(get:{ !studio.alert.isEmpty },set:{ if !$0 { studio.alert = "" } })) {
+                Button("OK") { studio.alert = "" }
+            } message: { Text(studio.alert) }
+        }
+    }
+}
+
+struct Headset: UIViewRepresentable {
+    let studio: Studio
+    func makeUIView(context:Context) -> MTKView {
+        let v = MTKView(frame:.zero,device:studio.renderer?.gpu)
+        v.autoResizeDrawable = false
+        v.drawableSize = CGSize(width:1200,height:600)
+        v.delegate = studio
+        v.preferredFramesPerSecond = 60
+        v.clearColor = MTLClearColorMake(0,0,0,1)
+        let tap = UITapGestureRecognizer(target:context.coordinator,action:#selector(Input.tap))
+        let hold = UILongPressGestureRecognizer(target:context.coordinator,action:#selector(Input.hold(_:)))
+        let twice = UITapGestureRecognizer(target:context.coordinator,action:#selector(Input.center))
+        twice.numberOfTapsRequired = 2
+        tap.require(toFail:twice)
+        v.addGestureRecognizer(tap)
+        v.addGestureRecognizer(twice)
+        v.addGestureRecognizer(hold)
+        return v
+    }
+    func updateUIView(_ uiView: MTKView,context:Context) {}
+    func makeCoordinator() -> Input { Input(studio) }
+    class Input:NSObject {
+        let studio: Studio
+        init(_ studio:Studio) { self.studio = studio }
+        @objc func tap() { studio.press() }
+        @objc func center() { studio.recenter() }
+        @objc func hold(_ g:UILongPressGestureRecognizer) { if g.state == .began { studio.leave() } }
+    }
+}
+
+enum Menu: String,Identifiable {
+    case optics, browser, desktop, help, media
+    var id:String { rawValue }
+}
+
+struct Launch:View {
+    @ObservedObject var studio: Studio
+    @State private var sheet: Menu?
+    @State private var pick = false
+    @State private var wantsTest = false
+    @State private var wantsStream = false
+    @State private var accepted = false
+    @State private var consent = false
+    let ice = Color(red:0.63,green:0.95,blue:1)
+    var body:some View {
+        GeometryReader { geo in
+            ZStack {
+                Image("Orbit").resizable().scaledToFill().frame(width:geo.size.width,height:geo.size.height).clipped()
+                LinearGradient(colors:[.black.opacity(0.86),.black.opacity(0.13),.clear],startPoint:.leading,endPoint:.trailing)
+                LinearGradient(colors:[.black.opacity(0.45),.clear,.black.opacity(0.83)],startPoint:.top,endPoint:.bottom)
+                VStack(alignment:.leading,spacing:10) {
+                    HStack {
+                        Image(systemName:"circle.dotted.circle").font(.title).foregroundStyle(ice)
+                        Text("COZZY  AR").tracking(3).font(.system(size:15,weight:.heavy))
+                        Spacer()
+                        Label(studio.lens.stereo ? "Headset" : "Single view",systemImage:"visionpro")
+                        Text("•").foregroundStyle(ice)
+                        Text(Date(),style:.time)
+                        Button { sheet = .help } label: { Image(systemName:"questionmark.circle").font(.title2) }.padding(.leading,6)
+                    }.font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text("01   /   ORBITAL LOUNGE").tracking(2).font(.system(size:11,weight:.bold)).foregroundStyle(ice)
+                    Text("Your private orbit").font(.system(size:min(52,geo.size.height*0.117),weight:.semibold,design:.rounded))
+                    HStack(spacing:12) {
+                        Button { proceed() } label: {
+                            Label(studio.info.isEmpty ? "Enter orbit" : "Open cinema",systemImage:"play.fill")
+                                .font(.headline).padding(.horizontal,22).frame(height:50).foregroundStyle(.black).background(.white,in:Capsule())
+                        }
+                        Button { sheet = .media } label: {
+                            Label(studio.info.isEmpty ? "Choose a file" : studio.info,systemImage:"film")
+                                .lineLimit(1).truncationMode(.middle).frame(maxWidth:260,alignment:.leading)
+                        }
+                    }
+                    Spacer()
+                    HStack(spacing:9) {
+                        launchItem("Library","folder.fill") { sheet = .media }
+                        launchItem("Web","safari.fill") { sheet = .browser }
+                        launchItem("PC screen","display") { sheet = .desktop }
+                        launchItem("Headset","slider.horizontal.3") { sheet = .optics }
+                    }
+                }.buttonStyle(.plain).padding(.horizontal,max(geo.safeAreaInsets.leading+16,46)).padding(.vertical,24)
+            }.frame(width:geo.size.width,height:geo.size.height)
+        }.ignoresSafeArea()
+        .sheet(item:$sheet,onDismiss:{
+            if wantsTest || wantsStream { proceed() }
+        }) { option in
+            switch option {
+            case .browser: Browser(studio:studio)
+            case .optics: Optics(studio:studio) { wantsTest = true; sheet = nil }
+            case .desktop: DesktopPanel(studio:studio) { wantsStream = true; sheet = nil }
+            case .media: Library(studio:studio)
+            case .help: HelpPanel()
+            }
+        }
+        .alert("Stay seated",isPresented:$consent) {
+            Button("Cancel",role:.cancel) { wantsTest = false; wantsStream = false }
+            Button("Continue") { accepted = true; proceed() }
+        } message: {
+            Text("Use a clear seated space. Camera views may lag and lack depth. Stop if uncomfortable. Hold the screen or press Options to exit. Double-tap to recenter.")
+        }
+    }
+    func proceed() {
+        if !accepted { consent = true; return }
+        studio.start(test:wantsTest,live:wantsStream)
+        wantsTest = false
+        wantsStream = false
+    }
+    func launchItem(_ text:String,_ icon:String,_ action:@escaping ()->Void) -> some View {
+        Button(action:action) {
+            HStack {
+                Image(systemName:icon).foregroundStyle(ice).font(.system(size:19))
+                Text(text).font(.system(size:15,weight:.medium)).lineLimit(1).minimumScaleFactor(0.75)
+            }.frame(maxWidth:.infinity,minHeight:55)
+            .background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:19))
+            .overlay(RoundedRectangle(cornerRadius:19).stroke(.white.opacity(0.21)))
+        }
+    }
+}
+
+struct SheetBody<Content:View>:View {
+    @Environment(\.dismiss) var dismiss
+    let title:String
+    @ViewBuilder let content:()->Content
+    var body:some View {
+        NavigationStack {
+            Form { content() }.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+struct Library:View {
+    @ObservedObject var studio:Studio
+    @State private var pick = false
+    @State private var error = ""
+    var body:some View {
+        SheetBody(title:"Cinema library") {
+            Section {
+                Button { pick = true } label: { Label("Choose video, audio, picture or .srt",systemImage:"folder") }
+                if !studio.info.isEmpty {
+                    Text(studio.info)
+                    Button("Unload",role:.destructive) { studio.cinema.close(); studio.info = ""; studio.format = .flat }
+                }
+                if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            } footer:{ Text("Open a movie first, then optionally choose UTF-8 SRT subtitles. Use Files for downloaded media. The app keeps your playback position.") }
+            Picker("Screen format",selection:$studio.format) {
+                ForEach(Format.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+            }
+        }.fileImporter(isPresented:$pick,allowedContentTypes:[.movie,.audio,.image,UTType(filenameExtension:"srt") ?? .data]) { result in
+            do {
+                studio.load(try result.get())
+                error = studio.alert
+                studio.alert = ""
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+struct Optics:View {
+    @ObservedObject var studio:Studio
+    let test:()->Void
+    var body:some View {
+        SheetBody(title:"Headset & environment") {
+            Section {
+                Picker("Scene",selection:$studio.space) {
+                    ForEach(Space.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+                Toggle("Split view for VR", isOn:$studio.lens.stereo)
+                Toggle("Pinch selection • camera",isOn:$studio.lens.hands)
+                Toggle("Select after 1.5 seconds of aiming",isOn:$studio.lens.dwell)
+                Toggle("Room planes, mesh and depth • experimental",isOn:$studio.lens.mesh)
+            } footer: { Text("Room uses one rear camera for both eyes. Keep the camera clear. For camera-free playback, choose Orbit or Void and disable pinch selection and room mapping.") }
+            Section("Calibration") {
+                Button("Open alignment grid",action:test)
+                setting("Eye spacing (mm)",$studio.lens.ipd,50...76,1)
+                setting("Lens separation",$studio.lens.offset,-0.24...0.24,0.005)
+                setting("Vertical shift",$studio.lens.shift,-0.2...0.2,0.005)
+                setting("Distortion",$studio.lens.bend,0...0.45,0.01)
+                setting("Vertical FOV (°)",$studio.lens.fov,60...100,1)
+                setting("Screen scale",$studio.lens.scale,0.42...1.65,0.01)
+                setting("Distance (m)",$studio.lens.distance,1...4,0.05)
+                setting("Cabin dimming",$studio.lens.darken,0...1,0.01)
+                Button("Restore defaults") { studio.lens = Lens() }
+            }
+        }.onDisappear { studio.lens.save() }
+    }
+    func setting(_ name:String,_ value:Binding<Float>,_ range:ClosedRange<Float>,_ step:Float) -> some View {
+        HStack {
+            Text(name).frame(width:178,alignment:.leading)
+            Slider(value:value,in:range,step:step)
+            Text(String(format:"%.2f",value.wrappedValue)).monospacedDigit().frame(width:75)
+        }
+    }
+}
+
+struct DesktopPanel:View {
+    @ObservedObject var studio:Studio
+    let open:()->Void
+    var body:some View {
+        SheetBody(title:"PC screen • experimental") {
+            Section("On the same private Wi-Fi") {
+                Text("Start the Cozzy AR companion on your PC. Paste its private pairing line below. Keep your gamepad and headphones connected to Windows for game input and audio.")
+                SecureField("Pairing line",text:$studio.pairing).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("View desktop",action:open).disabled(studio.pairing.isEmpty)
+                Text("This is a flat, view-only screen. The stream stops when you leave the headset.").font(.footnote)
+            }
+        }
+    }
+}
+
+struct HelpPanel:View {
+    var body:some View {
+        SheetBody(title:"Quick guide") {
+            Text("Use landscape with the charging port to your right. Look at a control and pinch thumb to index finger, or tap anywhere. A green ring means a hand is visible.")
+            Text("Tap away from the dock to hide or reveal it. Double-tap to recenter. Hold the screen to exit. Move follows your aim until you tap again. It moves the clock when visible, otherwise the movie.")
+            Text("DualShock 4 • left stick aims, × selects, ○ toggles the dock, △ recenters, □ plays or pauses, L1 and R1 resize. Options exits.")
+            Text("Stay seated. Take off the headset before walking or using the Library, Web or PC setup screens. Stop if you feel dizzy or see double.")
+        }
+    }
+}
+
+struct Browser:View {
+    @Environment(\.dismiss) var dismiss
+    @ObservedObject var studio:Studio
+    @State private var web = WKWebView()
+    @State private var address = "https://www.crunchyroll.com"
+    @State private var note = ""
+    var body:some View {
+        VStack(spacing:6) {
+            HStack {
+                Button { web.goBack() } label: { Image(systemName:"chevron.left") }
+                TextField("https://",text:$address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).onSubmit(go)
+                Button("Go",action:go)
+                Button("Pin still") {
+                    web.takeSnapshot(with:nil) { image,_ in
+                        guard let image else { note = "Couldn't capture this page."; return }
+                        studio.cinema.picture(image,name:"Web still")
+                        studio.info = "Web still"
+                        studio.format = .flat
+                        dismiss()
+                    }
+                }
+                Button("Done") { dismiss() }
+            }.padding(.horizontal)
+            Text(note.isEmpty ? "Handheld browser • Pin still saves a static page view. Protected video may be blank." : note).font(.caption)
+            WebSurface(web:web)
+        }.padding(.top,10).onAppear { go() }
+    }
+    func go() {
+        let raw = address.contains("://") ? address : "https://"+address
+        guard let url = URL(string:raw), url.scheme == "https", url.host != nil else { note = "Use an HTTPS website."; return }
+        note = ""
+        web.load(URLRequest(url:url))
+    }
+}
+struct WebSurface:UIViewRepresentable {
+    let web:WKWebView
+    func makeUIView(context:Context) -> WKWebView { web }
+    func updateUIView(_ uiView:WKWebView,context:Context) {}
+}

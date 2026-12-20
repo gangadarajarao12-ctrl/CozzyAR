@@ -1,0 +1,31 @@
+name: Cozzy iPhone
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check logic and package unsigned iPhone app
+        run: bash Tools/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CozzyAR-unsigned
+          path: |
+            build/CozzyAR.ipa
+            build/SHA256.txt
+          retention-days: 1
+          if-no-files-found: error
+      - name: Smoke test in simulator
+        run: bash Tools/simulator.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CozzyAR-simulator
+          path: build/*.png
+          retention-days: 1
+

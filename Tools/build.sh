@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build
+swiftc App/OrbitLogic.swift Tests/main.swift -o build/test-logic
+build/test-logic
+xcodebuild -project CozzyAR.xcodeproj -target CozzyAR -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO SYMROOT="$PWD/build/products" OBJROOT="$PWD/build/obj" -quiet build
+mkdir -p build/Payload
+ditto build/products/Release-iphoneos/CozzyAR.app build/Payload/CozzyAR.app
+test -x build/Payload/CozzyAR.app/CozzyAR
+test -f build/Payload/CozzyAR.app/Scene.metal.txt
+test -f build/Payload/CozzyAR.app/Orbit.png
+cd build
+/usr/bin/ditto -c -k --keepParent Payload CozzyAR.ipa
+unzip -t CozzyAR.ipa
+shasum -a 256 CozzyAR.ipa > SHA256.txt

@@ -1,0 +1,91 @@
+#include <metal_stdlib>
+using namespace metal;
+struct Vary { float4 position [[position]]; float2 uv; };
+vertex Vary orbitVertex(uint i [[vertex_id]]) {
+    float2 uv = float2(i == 1 ? 2.0 : 0.0, i == 2 ? 2.0 : 0.0);
+    return {float4(uv * float2(2,-2) + float2(-1,1), 0, 1), uv};
+}
+float boxSDF(float2 p, float2 extent, float radius) {
+    float2 q = abs(p) - extent + radius;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+}
+float3 overlay(float3 bg, float4 layer) { return layer.rgb + (1.0-layer.a)*bg; }
+float2 spherical(float3 d) {
+    return float2(atan2(d.x, -d.z) * 0.15915494 + 0.5, 0.5 - asin(clamp(d.y,-1.0,1.0))*0.31830989);
+}
+fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]],
+    texture2d<float> sky [[texture(0)]], texture2d<float> film [[texture(1)]],
+    texture2d<float> bar [[texture(2)]], texture2d<float> card [[texture(3)]],
+    texture2d<float> yTex [[texture(4)]], texture2d<float> cbcr [[texture(5)]],
+    texture2d<float> caption [[texture(6)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    constexpr sampler wrap(filter::linear, s_address::repeat, t_address::clamp_to_edge);
+    bool split = p[3].w > 0.5;
+    float eye = split ? (in.uv.x < 0.5 ? -1.0 : 1.0) : 0.0;
+    float2 lens = float2(split ? fract(in.uv.x*2.0) : in.uv.x,1.0-in.uv.y) * 2.0 - 1.0;
+    if (split) lens -= float2(eye*p[4].x,p[4].y);
+    float2 uv = lens * float2(p[0].w,1);
+    float r = length(uv);
+    uv *= (1.0 + (split ? p[4].z : 0.0)*r*r)*p[1].w;
+    float3 dir = normalize(p[0].xyz*uv.x + p[1].xyz*uv.y + p[2].xyz);
+    float3 origin = p[3].xyz + p[0].xyz*eye*p[2].w;
+    float3 color = float3(0.005,0.008,0.02);
+    if (p[6].x < 0.5) color = sky.sample(wrap,spherical(dir)).rgb * (1.0-p[4].w);
+    if (p[6].x > 1.5) {
+        // ARKit's full-range bi-planar image in landscapeRight. Match the camera's calibrated projection.
+        float2 c = p[9].zw + float2(uv.x,-uv.y)*p[9].xy;
+        if (all(c >= 0.0) && all(c <= 1.0)) {
+            float y = yTex.sample(s,c).r;
+            float2 chroma = cbcr.sample(s,c).rg - 0.5;
+            color = saturate(float3(y+1.402*chroma.y,y-0.344136*chroma.x-0.714136*chroma.y,y+1.772*chroma.x));
+        }
+    }
+    float distance = p[5].z;
+    float2 plane = (origin.xy + dir.xy * ((distance+origin.z)/max(0.001,-dir.z))) / distance;
+    float2 pos = plane - p[5].xy;
+    bool front = dir.z < -0.001 && distance + origin.z > 0;
+    int format = int(p[6].z);
+    float2 halfSize = float2(p[5].w, p[5].w / p[6].w);
+    if (p[6].y > 0.5) {
+        float2 f = pos / halfSize * float2(0.5,-0.5)+0.5;
+        float edge = boxSDF(pos,halfSize,0.021);
+        if (format >= 3) {
+            f = spherical(dir);
+            if (format == 3) f.x = f.x*2.0-0.5;
+            color = (f.x >= 0 && f.x <= 1) ? film.sample(s,f).rgb : float3(0.0);
+        } else if (front && edge < 0.002) {
+            if (format == 1) f.x = (f.x + (eye > 0 ? 1.0 : 0.0))*0.5;
+            if (format == 2) f.y = (f.y + (eye > 0 ? 1.0 : 0.0))*0.5;
+            color = mix(film.sample(s,f).rgb, float3(0.62,0.78,0.93), smoothstep(-0.001,0.002,edge)*0.55);
+        }
+    }
+    if (front && p[7].x > 0.5) {
+        float2 b = plane-p[8].xy;
+        if (boxSDF(b,float2(0.245,0.152),0.03)<0)
+            color = overlay(color,card.sample(s,b*float2(1.0/0.49,-1.0/0.304)+0.5));
+    }
+    if (front && p[7].y > 0.5) {
+        float2 t = (format >= 3 ? plane : pos) - float2(0,-0.19);
+        if (abs(t.x)<0.49 && abs(t.y)<0.072)
+            color = overlay(color,caption.sample(s,t*float2(1.0/0.98,-1.0/0.144)+0.5));
+    }
+    if (front && p[7].z > 0.0) {
+        float2 d = plane-float2(0,p[7].w);
+        float2 size = float2(p[7].z,0.088);
+        if (all(abs(d)<size)) color = overlay(color,bar.sample(s,d/size*float2(0.5,-0.5)+0.5));
+    }
+    if (p[10].w > 0.5) {
+        float2 grid = abs(fract(uv*5.0+0.5)-0.5);
+        float g = 1.0-smoothstep(0.003,0.009,min(grid.x,grid.y));
+        color = mix(color,float3(0.45,0.95,1),g*0.78);
+    }
+    if (p[8].z > 0.5) {
+        float2 a = uv - p[10].xy + float2(eye*p[2].w/distance,0);
+        float ring = abs(length(a)-0.014);
+        float3 tint = mix(float3(1), float3(0.20,1.0,0.76), p[8].w);
+        color = mix(color,tint,1.0-smoothstep(0.0015,0.0035,ring));
+        if (length(a)<0.004 + 0.008*p[10].z) color = tint;
+    }
+    float mask = split ? 1.0 - smoothstep(0.955,1.015,max(abs(lens.x),abs(lens.y))) : 1.0;
+    return float4(color*mask,1);
+}
