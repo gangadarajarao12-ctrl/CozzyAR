@@ -1,9 +1,10 @@
 import Foundation
+import CoreGraphics
 let fallback = viewport(CGSize(width:CGFloat.nan,height:0),scale:0.9)
 let landscape = viewport(CGSize(width:1320,height:2868),scale:0.9)
 precondition(fallback.width == 1200 && fallback.height == 600)
 precondition(landscape.width == 2580 && landscape.height == 1188)
-for size in [CGSize.zero, CGSize(width:1188,height:2580), CGSize(width:2868,height:1320)] {
+for size in [CGSize(width:0,height:0), CGSize(width:1188,height:2580), CGSize(width:2868,height:1320)] {
     let result = viewport(size,scale:0.66)
     precondition(result.width.isFinite && result.height.isFinite && result.height > 0)
     precondition(result.width > result.height && Int(result.width) % 2 == 0)
