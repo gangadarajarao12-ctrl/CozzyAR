@@ -1,5 +1,31 @@
 import Foundation
 import CoreGraphics
+var viewer = Viewer()
+let nativeAspect:Float = 2868.0/1320.0
+let metrics = viewer.parameters(aspect:nativeAspect)
+precondition(abs(metrics.x - 158.36348) < 0.001 && abs(metrics.y - 72.887) < 0.01)
+precondition(viewer.centers() == SIMD4<Float>(-34,6,34,6))
+precondition(viewer.warp == SIMD2<Float>(0.34,0.55))
+viewer.trayAligned = false
+viewer.leftX = 1.25
+viewer.rightY = -2
+precondition(viewer.centers() == SIMD4<Float>(-32.75,0,34,-2))
+for spacing: Float in [55,63,68,75] {
+    viewer.separation = spacing
+    for offset:Float in [-4,0,4] {
+        viewer.leftX = offset
+        viewer.rightX = offset
+        let centers = viewer.centers()
+        let bounds = viewer.parameters(aspect:nativeAspect)
+        precondition(centers.x + bounds.z <= 0 && centers.z - bounds.z >= 0)
+        precondition(max(abs(centers.x),abs(centers.z))+bounds.z <= bounds.x/2)
+        precondition(max(abs(centers.y),abs(centers.w))+bounds.z <= bounds.y/2)
+    }
+}
+let serializedViewer = try JSONEncoder().encode(viewer)
+let decodedViewer = try JSONDecoder().decode(Viewer.self,from:serializedViewer)
+precondition(decodedViewer.centers() == viewer.centers())
+print("PASS physical lens centers, dual distortion coefficients, aperture bounds and calibration persistence")
 let fallback = viewport(CGSize(width:CGFloat.nan,height:0),scale:0.9)
 let landscape = viewport(CGSize(width:1320,height:2868),scale:0.9)
 precondition(fallback.width == 1200 && fallback.height == 600)

@@ -138,7 +138,11 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
             if cinema.video != nil { cinema.play() }
         }
         tracking.twoHands = lens.twoHands
-        tracking.start(hands:handOn,room:!test && space == .real,mesh:!test && lens.mesh)
+        tracking.stationary = lens.viewer.still
+        tracking.lightweight = lens.viewer.economy
+        if test { tracking.stop() } else {
+            tracking.start(hands:handOn,room:space == .real,mesh:lens.mesh)
+        }
         began = CACurrentMediaTime()
         lastFrame = began
         held.removeAll()
@@ -174,6 +178,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         let now = CACurrentMediaTime()
         guard active && now-lastInput > 0.26 else { return }
         lastInput = now
+        if grid { leave(); return }
         if moving { moving = false; dock = true; return }
         if let i = focused, barShown, actions.indices.contains(i) { run(actions[i]) }
         else { dock.toggle() }
@@ -275,14 +280,14 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
             let msg = cinema.player.currentItem?.error?.localizedDescription ?? "Unsupported video."
             leave(msg); return
         }
-        let scale: CGFloat = heat == .fair ? 0.66 : 0.9
+        let scale: CGFloat = grid ? 0.9 : (heat == .fair ? 0.64 : (lens.viewer.economy ? 0.78 : 0.9))
         let size = viewport((view.window?.screen ?? UIScreen.main).nativeBounds.size,scale:scale)
         if view.drawableSize != size { view.drawableSize = size }
         controls(Float(min(0.05,now-lastFrame)))
         lastFrame = now
         guard active else { return }
-        tracking.update()
-        if tracking.useAR && !tracking.ready && now-began > 4 {
+        if !grid { tracking.update() }
+        if tracking.useAR && !tracking.ready && now-began > 4 && (tracking.room || lens.mesh) {
             leave("The camera stopped updating. Remove the headset and check the camera."); return
         }
         let m = tracking.transform
@@ -292,9 +297,9 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         let dist = lens.distance
         let h = (dist+o.z)/max(0.001,-ray.z)
         let hit = ray.z < 0 && h > 0 ? SIMD2(o.x+ray.x*h,o.y+ray.y*h)/dist : SIMD2(repeating:Float(2))
-        let progress = updateDock(hit,now:now)
+        let progress:Float = grid ? 0 : updateDock(hit,now:now)
         guard active else { return }
-        updateGlass(now:now)
+        if !grid { updateGlass(now:now) }
         if streaming {
             if let frame = pc.consume() { renderer.setImage(frame,1); hasTexture = true }
             if now-pc.last > 6 { leave("No desktop frames received. Check the PC stream and Wi-Fi."); return }
@@ -314,16 +319,24 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         let index = Float(Format.allCases.firstIndex(of:f) ?? 0)
         let aspect = streaming ? pc.aspect : cinema.aspect * (f == .side ? 0.5 : (f == .top ? 2 : 1))
         let width = min(0.52,0.29*aspect)*lens.scale
-        let ratio = Float(size.width) / Float(size.height) / (lens.stereo ? 2 : 1)
+        let split = grid || lens.stereo
+        let ratio = Float(size.width) / Float(size.height)
         guard ratio.isFinite && ratio > 0 else { return }
+        let nativeSize = (view.window?.screen ?? UIScreen.main).nativeBounds.size
+        let wide = Float(max(nativeSize.width,nativeSize.height))
+        let short = Float(min(nativeSize.width,nativeSize.height))
+        let physical = lens.viewer.parameters(aspect:wide / max(Float(1),short))
+        // No added stereo offset for paired movie frames or camera passthrough.
+        let baseline:Float = (lens.viewer.matched || grid || tracking.room || f == .side || f == .top) ? 0 : lens.ipd/2000
+        let warp = lens.viewer.warp
         let p: [SIMD4<Float>] = [
-            axis(m.columns.0,ratio),axis(m.columns.1,tan(lens.fov*Float.pi/360)),axis(-m.columns.2,lens.ipd/2000),
-            axis(o,lens.stereo ? 1:0),SIMD4(lens.offset,lens.shift,lens.bend,lens.darken),
+            axis(m.columns.0,ratio),axis(m.columns.1,0.81),axis(-m.columns.2,baseline),
+            axis(o,split ? 1:0),SIMD4(warp.x,warp.y,0,lens.darken),
             SIMD4(screen.x,screen.y,dist,width),SIMD4(environment,hasTexture ? 1:0,index,max(aspect,0.05)),
             SIMD4(clock ? 1:0,lastSubtitle.isEmpty ? 0:1,barShown ? Float(actions.count)*0.0745:0,slotY),
             SIMD4(widget.x,widget.y,dock || moving ? 1:0,now-tracking.lastHand < 0.25 ? 1:0),
             intrinsics,SIMD4(pointer.x,pointer.y,progress,grid ? 1:0),
-            SIMD4(hasNote ? 1:0,cinema.loaded ? -0.86 : -0.61,0.06,0)]
+            SIMD4(hasNote ? 1:0,cinema.loaded ? -0.86 : -0.61,0.06,0),lens.viewer.centers(),physical]
         renderer.draw(view,p)
     }
 }

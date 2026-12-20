@@ -22,11 +22,30 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
     constexpr sampler wrap(filter::linear, s_address::repeat, t_address::clamp_to_edge);
     bool split = p[3].w > 0.5;
     float eye = split ? (in.uv.x < 0.5 ? -1.0 : 1.0) : 0.0;
-    float2 lens = float2(split ? fract(in.uv.x*2.0) : in.uv.x,1.0-in.uv.y) * 2.0 - 1.0;
-    if (split) lens -= float2(eye*p[4].x,p[4].y);
-    float2 uv = lens * float2(p[0].w,1);
-    float r = length(uv);
-    uv *= (1.0 + (split ? p[4].z : 0.0)*r*r)*p[1].w;
+    float2 screen = float2(in.uv.x-0.5,0.5-in.uv.y);
+    float2 uv = screen * float2(p[0].w,1.0) * (2.0*p[1].w);
+    float mask = 1.0;
+    if (split) {
+        float2 centerMM = eye < 0 ? p[12].xy : p[12].zw;
+        float2 localMM = screen*p[13].xy - centerMM;
+        float radius = length(localMM);
+        if (radius >= p[13].z) return float4(0,0,0,1);
+        mask = 1.0-smoothstep(p[13].z-1.4,p[13].z,radius);
+        // From a physical panel location to the ray seen through its lens.
+        float2 tangent = localMM / p[13].w;
+        float r2 = dot(tangent,tangent);
+        uv = tangent * (1.0 + r2*(p[4].x+r2*p[4].y));
+    }
+    if (p[10].w > 0.5) {
+        // Stationary alignment target. No tracking, eye baseline or background motion.
+        float2 cell = abs(fract(uv*6.0+0.5)-0.5);
+        float lines = 1.0-smoothstep(0.003,0.014,min(cell.x,cell.y));
+        float ring = 1.0-smoothstep(0.001,0.004,abs(length(uv)-0.091));
+        float mark = 1.0-smoothstep(0.006,0.009,length(uv));
+        float3 result = mix(float3(0.025,0.065,0.115),float3(0.24,0.51,0.65),lines);
+        result = mix(result,float3(0.57,1.0,0.88),ring);
+        return float4(mix(result,float3(1.0,0.71,0.18),mark)*mask,1.0);
+    }
     float3 dir = normalize(p[0].xyz*uv.x + p[1].xyz*uv.y + p[2].xyz);
     float3 origin = p[3].xyz + p[0].xyz*eye*p[2].w;
     float3 color = float3(0.005,0.008,0.02);
@@ -79,11 +98,6 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
         float2 size = float2(p[7].z,0.088);
         if (all(abs(d)<size)) color = overlay(color,bar.sample(s,d/size*float2(0.5,-0.5)+0.5));
     }
-    if (p[10].w > 0.5) {
-        float2 grid = abs(fract(uv*5.0+0.5)-0.5);
-        float g = 1.0-smoothstep(0.003,0.009,min(grid.x,grid.y));
-        color = mix(color,float3(0.45,0.95,1),g*0.78);
-    }
     if (p[8].z > 0.5) {
         float2 a = uv - p[10].xy + float2(eye*p[2].w/distance,0);
         float ring = abs(length(a)-0.014);
@@ -91,6 +105,5 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
         color = mix(color,tint,1.0-smoothstep(0.0015,0.0035,ring));
         if (length(a)<0.004 + 0.008*p[10].z) color = tint;
     }
-    float mask = split ? 1.0 - smoothstep(0.955,1.015,max(abs(lens.x),abs(lens.y))) : 1.0;
     return float4(color*mask,1);
 }

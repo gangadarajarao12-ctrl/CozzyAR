@@ -10,6 +10,10 @@ final class Tracking: NSObject, ARSessionDelegate {
     private var hand = PinchFilter()
     private var spread = Spread()
     var twoHands = false
+    var lightweight = true
+    var stationary = false
+    private var useTranslation = false
+    private var lastShift = SIMD3<Float>.zero
     var zoom: ((Float)->Void)?
     private var suppressUntil:TimeInterval = 0
     private let visionQueue = DispatchQueue(label:"cozzy.vision",qos:.userInitiated)
@@ -30,6 +34,7 @@ final class Tracking: NSObject, ARSessionDelegate {
     func start(hands: Bool, room: Bool, mesh: Bool) {
         stop()
         self.room = room
+        useTranslation = mesh
         scanning = hands
         useAR = (room || hands || mesh) && ARWorldTrackingConfiguration.isSupported
         if useAR {
@@ -42,7 +47,8 @@ final class Tracking: NSObject, ARSessionDelegate {
             ar.delegate = self
             ar.delegateQueue = .main
             ar.run(c,options:[.resetTracking,.removeExistingAnchors])
-        } else {
+        }
+        if !useAR || !mesh {
             motion.deviceMotionUpdateInterval = 1.0/100
             motion.startDeviceMotionUpdates(using:.xArbitraryZVertical)
         }
@@ -52,6 +58,7 @@ final class Tracking: NSObject, ARSessionDelegate {
         ar.pause()
         ar.delegate = nil
         motion.stopDeviceMotionUpdates()
+        suppressUntil = 0
         useAR = false
         ready = false
         scanning = false
@@ -65,41 +72,58 @@ final class Tracking: NSObject, ARSessionDelegate {
     }
     func center() {
         reference = nil
+        lastShift = .zero
         transform = matrix_identity_float4x4
     }
     func update() {
         var pose = matrix_identity_float4x4
+        // Use one motion source throughout a session. Dropping a camera frame
+        // while detecting fingers should never freeze or recenter the lounge.
         if let frame = camera {
             ready = CACurrentMediaTime() - frame.timestamp < 0.4
-            guard ready else { return }
-            pose = frame.camera.viewMatrix(for:.landscapeRight).inverse
             if case .normal = frame.camera.trackingState { available = true } else { available = false }
             hasDepth = frame.sceneDepth != nil
-        } else if !useAR, let att = motion.deviceMotion?.attitude {
+        }
+        if stationary && !room { transform = matrix_identity_float4x4; return }
+        if useAR && useTranslation {
+            guard ready, let frame = camera else { return }
+            pose = frame.camera.viewMatrix(for:.landscapeRight).inverse
+        } else if let att = motion.deviceMotion?.attitude {
             let m = att.rotationMatrix
             // Reference-to-device rotation transposed, then rotate to landscapeRight.
             pose.columns.0 = SIMD4(-Float(m.m21),-Float(m.m22),-Float(m.m23),0)
             pose.columns.1 = SIMD4(Float(m.m11),Float(m.m12),Float(m.m13),0)
             pose.columns.2 = SIMD4(Float(m.m31),Float(m.m32),Float(m.m33),0)
-            ready = true
+            if !useAR { ready = true }
         } else { return }
         if reference == nil { reference = pose.inverse }
         transform = (reference ?? matrix_identity_float4x4) * pose
-        if !available { transform.columns.3 = SIMD4(0,0,0,1) }
+        if useTranslation && available {
+            let v = transform.columns.3
+            let next = SIMD3(v.x,v.y,v.z)
+            if simd_distance(next,lastShift) > 0.18 {
+                // A relocalization should not throw the screen across the room.
+                center()
+                return
+            }
+            lastShift += (next-lastShift)*0.35
+        }
+        transform.columns.3 = SIMD4(lastShift,1)
     }
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard scanning, !busy, frame.timestamp - last > 0.055 else { return }
+        guard scanning, !busy, frame.timestamp - last >= (lightweight ? 0.075 : 0.05) else { return }
         busy = true
         last = frame.timestamp
         let run = generation
         let image = frame.capturedImage
+        let captured = frame.timestamp
         let allowPair = twoHands
         visionQueue.async { [weak self] in
             let (signal,pair) = Self.detect(image,allowPair)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
-                guard self.generation == run else { return }
+                guard self.generation == run, CACurrentMediaTime()-captured < 0.25 else { return }
                 if signal != nil { self.lastHand = CACurrentMediaTime() }
                 let factor = self.spread.ratio(pair)
                 if pair != nil {

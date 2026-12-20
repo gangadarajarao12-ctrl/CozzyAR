@@ -18,7 +18,7 @@ cp "$container"/Documents/raw.png build/raw.png
 grep -q rendered "$container"/Documents/render-state
 grep -q verified "$container"/Documents/render-state
 cp Tests/stereo.* "$container"/Documents/
-for mode in movie grid; do
+for mode in movie grid offsets; do
     xcrun simctl launch --terminate-running-process "$udid" app.cozzyar.personal --preview "--$mode"
     sleep 12
     xcrun simctl io "$udid" screenshot "build/$mode.png"

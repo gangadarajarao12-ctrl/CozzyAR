@@ -24,13 +24,18 @@ struct CozzyARApp: App {
                     DispatchQueue.main.asyncAfter(deadline:.now()+1) {
                         studio.lens.hands = false
                         let args = ProcessInfo.processInfo.arguments
+                        if args.contains("--offsets") {
+                            studio.lens.viewer.trayAligned = false
+                            studio.lens.viewer.leftX = 2
+                            studio.lens.viewer.rightY = -1
+                        }
                         if args.contains("--movie") {
                             let docs = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
                             studio.load(docs.appendingPathComponent("stereo.mp4"))
                             studio.load(docs.appendingPathComponent("stereo.srt"))
                             studio.format = .side
                         }
-                        studio.start(test:args.contains("--grid"))
+                        studio.start(test:args.contains("--grid") || args.contains("--offsets"))
                     }
                 }
                 #endif
@@ -108,7 +113,7 @@ struct Launch:View {
                         Button { sheet = .help } label: { Image(systemName:"questionmark.circle").font(.title2) }.padding(.leading,6)
                     }.font(.subheadline.weight(.medium))
                     Spacer()
-                    Text("01   /   ORBITAL LOUNGE").tracking(2).font(.system(size:11,weight:.bold)).foregroundStyle(ice)
+                    Text("02   /   ORBITAL LOUNGE").tracking(2).font(.system(size:11,weight:.bold)).foregroundStyle(ice)
                     Text("Your private orbit").font(.system(size:min(52,geo.size.height*0.117),weight:.semibold,design:.rounded))
                     HStack(spacing:12) {
                         Button { proceed() } label: {
@@ -221,24 +226,54 @@ struct Optics:View {
     var body:some View {
         SheetBody(title:"Headset & environment") {
             Section {
+                Button(action:test) {
+                    Label("Check alignment",systemImage:"scope").font(.headline)
+                }
+                setting("Lens centers (mm)",$studio.lens.viewer.separation,55...75,0.5)
+                Picker("Phone position",selection:$studio.lens.viewer.trayAligned) {
+                    Text("Bottom tray").tag(true)
+                    Text("Centered").tag(false)
+                }.pickerStyle(.segmented)
+                Toggle("Match left and right panels",isOn:$studio.lens.viewer.matched)
+                Button("Reset IRUSU alignment") {
+                    studio.lens.viewer = Viewer()
+                    studio.lens.ipd = 63
+                    studio.lens.stereo = true
+                }
+            } header: {
+                Text("IRUSU Monster   •   0.2")
+            } footer: {
+                Text("Set lens centers to the distance between the two lenses. Choose Centered if the phone sits in the middle of the holder. The stationary grid has one gold dot per eye. Tap to exit. Stop if you see double or feel strain.")
+            }
+            Section("Fine alignment") {
+                setting("Left horizontal",$studio.lens.viewer.leftX,-4...4,0.25)
+                setting("Right horizontal",$studio.lens.viewer.rightX,-4...4,0.25)
+                setting("Left vertical",$studio.lens.viewer.leftY,-4...4,0.25)
+                setting("Right vertical",$studio.lens.viewer.rightY,-4...4,0.25)
+                setting("Black margin (mm)",$studio.lens.viewer.inset,0...6,0.25)
+                setting("Lens distance (mm)",$studio.lens.viewer.focal,38...52,0.5)
+                setting("Distortion strength",$studio.lens.viewer.strength,0...1.25,0.025)
+                setting("Display width (mm)",$studio.lens.viewer.displayWidth,125...175,0.25)
+                if !studio.lens.viewer.matched {
+                    setting("Virtual IPD (mm)",$studio.lens.ipd,50...76,1)
+                    setting("Distance (m)",$studio.lens.distance,1...4,0.05)
+                }
+                Text("Offsets are in millimeters. Positive values move right or up. Display width defaults to iPhone 17 Pro Max. Distortion 1.00 uses IRUSU’s profile.").font(.footnote)
+            }
+            Section {
                 Picker("Scene",selection:$studio.space) {
                     ForEach(Space.allCases,id:\.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
                 Toggle("Split view for VR", isOn:$studio.lens.stereo)
+                Toggle("Lightweight rendering",isOn:$studio.lens.viewer.economy)
+                Toggle("Fixed screen • controller aiming",isOn:$studio.lens.viewer.still)
                 Toggle("Pinch selection • camera",isOn:$studio.lens.hands)
                 if studio.lens.hands { Toggle("Resize with two pinches • experimental",isOn:$studio.lens.twoHands) }
                 Toggle("Select after 1.5 seconds of aiming",isOn:$studio.lens.dwell)
                 Toggle("Room planes, mesh and depth • experimental",isOn:$studio.lens.mesh)
             } footer: { Text("Room uses one rear camera for both eyes. Keep the camera clear. For camera-free playback, choose Orbit or Void and disable pinch selection and room mapping.") }
-            Section("Calibration") {
-                Button("Open alignment grid",action:test)
-                setting("Eye spacing (mm)",$studio.lens.ipd,50...76,1)
-                setting("Lens separation",$studio.lens.offset,-0.24...0.24,0.005)
-                setting("Vertical shift",$studio.lens.shift,-0.2...0.2,0.005)
-                setting("Distortion",$studio.lens.bend,0...0.45,0.01)
-                setting("Vertical FOV (°)",$studio.lens.fov,60...100,1)
+            Section("Cinema") {
                 setting("Screen scale",$studio.lens.scale,0.42...1.65,0.01)
-                setting("Distance (m)",$studio.lens.distance,1...4,0.05)
                 setting("Cabin dimming",$studio.lens.darken,0...1,0.01)
                 Button("Restore defaults") { studio.lens = Lens() }
             }

@@ -7,8 +7,16 @@ A personal, landscape iPhone app for a passive phone viewer. This is a developme
 1. Use your own Apple development signing identity. The packaged IPA is unsigned. With your iPhone unlocked and connected to Windows, open [iLoader](https://github.com/nab138/iloader), select the phone, and use its IPA import option for CozzyAR.ipa. Check that the device and account belong to you. Never share a pairing file, passcode, or verification code.
 2. Follow the prompts on your own iPhone. A locally signed app can require [Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) and trusting your developer identity. Developer Mode reduces device security. Stop if a prompt asks to trust an unfamiliar profile, revoke a certificate used by another app, or pay.
 3. With a free personal team, expect [seven-day provisioning](https://developer.apple.com/help/account/basics/about-your-developer-account/). Direct iLoader installation alone does not renew automatically. [SideStore](https://docs.sidestore.io/docs/installation/prerequisites) is a separate optional workflow with its own local VPN, account, and refresh requirements. Its reliability on this phone is unverified.
-4. Turn the phone sideways with the USB port on the right. In **Headset**, disable split view for an initial handheld check. Enable it again before mounting. Try the alignment grid and adjust the physical lenses first. The default distortion, field of view and spacing are starting points, not a measured IRUSU profile.
+4. Turn the phone sideways with the USB port on the right. In **Headset**, disable split view for an initial handheld check. **Check alignment** always shows two stationary targets. A tap exits the grid. Enable split view again before mounting.
 5. Select **Orbit** to see the station or **Void** for a dark background. **Room** mirrors one camera feed to both eyes. Keep the phone stationary when first entering, then double-tap to center. Remove the headset before standing or moving. Do not rely on video for awareness of obstacles. Stop at the first sign of discomfort, heat or double vision.
+
+## Version 0.2 alignment
+
+The [IRUSU Monster guide](https://www.irusu.co.in/how-to-use-irusu-monster-vr-headset-with-mobile-phone/) links a Monster-PlayVR Ultra Cardboard profile. It specifies 68 mm between lens centers, 45 mm screen-to-lens distance, 45 mm from the bottom tray, and radial coefficients 0.34 and 0.55. Cozzy uses those values with [iPhone 17 Pro Max display geometry](https://support.apple.com/en-us/125091). It assumes the bare 78 mm phone sits on the lower support. If your holder centers the phone instead, choose **Centered**. This is a starting profile, not an individual eye measurement.
+
+Set **Lens centers** to the physical center-to-center spacing of the lenses after adjusting them. The two targets use a gold center dot inside a mint circle. **Fine alignment** lets you move each side independently in millimeters. **Reset IRUSU alignment** restores the starting profile. Do not force your eyes to combine the views. Remove the headset immediately if you notice strain, blur, or double vision.
+
+**Match left and right panels** is on by default. It removes artificial panel depth and keeps both recorded eye images in stereo videos. **Lightweight rendering** reduces GPU resolution and camera analysis frequency. **Fixed screen** disables head following for virtual scenes and needs a controller to point at the dock. The grid, settings and basic controls are usable without the headset. The first 0.2 launch replaces earlier percentage-based optics. Notes and media progress are separate.
 
 ## Controls
 
@@ -60,5 +68,5 @@ On macOS run `bash Tools/build.sh` to test the Swift logic and package build/Coz
 
 ## Scope
 
-The lounge is an original equirectangular environment. The movable screen and information panel are stereo surfaces. Repositioning uses the head-directed reticle. Room uses ARKit tracking with optional mesh and depth collection, without a reconstructed stereoscopic view or persistent room map. A phone headset lacks dedicated tracked controllers and eye cameras. The simulator cannot establish real optical alignment, hand accuracy, camera latency, thermal behavior, PC game performance, or signing compatibility.
+The lounge is an original equirectangular environment. Repositioning uses the head-directed reticle. The default uses orientation tracking. Room uses a single camera with optional ARKit mesh and depth collection, without a reconstructed stereoscopic view or persistent room map. A phone headset lacks dedicated tracked controllers and eye cameras. The simulator cannot establish real optical alignment, hand accuracy, camera latency, thermal behavior, PC game performance, or signing compatibility.
 
