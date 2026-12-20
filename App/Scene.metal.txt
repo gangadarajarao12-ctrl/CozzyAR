@@ -17,7 +17,8 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
     texture2d<float> sky [[texture(0)]], texture2d<float> film [[texture(1)]],
     texture2d<float> bar [[texture(2)]], texture2d<float> card [[texture(3)]],
     texture2d<float> yTex [[texture(4)]], texture2d<float> cbcr [[texture(5)]],
-    texture2d<float> caption [[texture(6)]],texture2d<float> memo [[texture(7)]]) {
+    texture2d<float> caption [[texture(6)]],texture2d<float> memo [[texture(7)]],
+    texture2d<float> status [[texture(8)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     constexpr sampler wrap(filter::linear, s_address::repeat, t_address::clamp_to_edge);
     bool split = p[3].w > 0.5;
@@ -104,6 +105,18 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
         float3 tint = mix(float3(1), float3(0.20,1.0,0.76), p[8].w);
         color = mix(color,tint,1.0-smoothstep(0.0015,0.0035,ring));
         if (length(a)<0.004 + 0.008*p[10].z) color = tint;
+    }
+    if (p[15].y > 0.5) {
+        float thumb = length(uv - p[14].xy), index = length(uv - p[14].zw);
+        float rim = min(thumb,index);
+        color = mix(color,float3(0.01,0.04,0.07),1.0-smoothstep(0.017,0.021,rim));
+        float3 tint = index < thumb ? float3(0.28,1,0.84) : float3(1,0.77,0.28);
+        color = mix(color,p[15].w > 0.5 ? float3(1) : tint,1.0-smoothstep(0.010,0.014,rim));
+    }
+    if (p[15].x > 0.5) {
+        float extent = p[15].z > 0.5 ? 0.55 : 0.315;
+        float2 at = (uv - float2(0,p[15].z > 0.5 ? 0.60 : 0.425)) / float2(extent,extent*0.125);
+        if (all(abs(at)<1.0)) color = overlay(color,status.sample(s,at*float2(0.5,-0.5)+0.5));
     }
     return float4(color*mask,1);
 }

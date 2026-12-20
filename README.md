@@ -10,6 +10,13 @@ A personal, landscape iPhone app for a passive phone viewer. This is a developme
 4. Turn the phone sideways with the USB port on the right. In **Headset**, disable split view for an initial handheld check. **Check alignment** always shows two stationary targets. A tap exits the grid. Enable split view again before mounting.
 5. Select **Orbit** to see the station or **Void** for a dark background. **Room** mirrors one camera feed to both eyes. Keep the phone stationary when first entering, then double-tap to center. Remove the headset before standing or moving. Do not rely on video for awareness of obstacles. Stop at the first sign of discomfort, heat or double vision.
 
+## Version 0.3
+
+- The camera session now uses gravity-aligned ARKit tracking for the background and windows. Keep the back camera clear in a well-lit room. Double-tap while facing forward or press Triangle to recenter. A camera-free session uses orientation only. Windows are local to one session. The 0.2 alignment settings are retained.
+- Choose **Check hands → Test with rear camera** outside the headset. Show a whole hand and pinch the mint index and gold thumb dots together. Look for **Pinch OK**. Tap to exit. The test runs independently of the headset pinch toggle. In the headset, head direction aims the ring and a pinch selects. A short message above the dock shows camera and hand status.
+- Choose **Apps** in the headset or **Layout → Apps** in a movie. These shortcuts return to the handheld interface. Take the phone out before interacting. **Anime** opens Crunchyroll. YouTube and Crunchyroll use their websites, subject to site playback restrictions. The compass icon opens the current HTTPS link externally. Live web video is handheld only.
+- Move preserves the initial grab offset. Aim at a nearby spot in the same direction first, then select again to place the window.
+
 ## Version 0.2 alignment
 
 The [IRUSU Monster guide](https://www.irusu.co.in/how-to-use-irusu-monster-vr-headset-with-mobile-phone/) links a Monster-PlayVR Ultra Cardboard profile. It specifies 68 mm between lens centers, 45 mm screen-to-lens distance, 45 mm from the bottom tray, and radial coefficients 0.34 and 0.55. Cozzy uses those values with [iPhone 17 Pro Max display geometry](https://support.apple.com/en-us/125091). It assumes the bare 78 mm phone sits on the lower support. If your holder centers the phone instead, choose **Centered**. This is a starting profile, not an individual eye measurement.
@@ -68,5 +75,5 @@ On macOS run `bash Tools/build.sh` to test the Swift logic and package build/Coz
 
 ## Scope
 
-The lounge is an original equirectangular environment. Repositioning uses the head-directed reticle. The default uses orientation tracking. Room uses a single camera with optional ARKit mesh and depth collection, without a reconstructed stereoscopic view or persistent room map. A phone headset lacks dedicated tracked controllers and eye cameras. The simulator cannot establish real optical alignment, hand accuracy, camera latency, thermal behavior, PC game performance, or signing compatibility.
+The lounge is an original equirectangular environment. Repositioning uses the head-directed reticle. Camera sessions use position and orientation tracking where available. Room uses a single camera with optional ARKit mesh and depth collection, without a reconstructed stereoscopic view or persistent room map. A phone headset lacks dedicated tracked controllers and eye cameras. The simulator cannot establish real optical alignment, hand accuracy, camera latency, thermal behavior, PC game performance, or signing compatibility.
 

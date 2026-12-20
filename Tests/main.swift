@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import simd
 var viewer = Viewer()
 let nativeAspect:Float = 2868.0/1320.0
 let metrics = viewer.parameters(aspect:nativeAspect)
@@ -58,3 +59,40 @@ for i in 0..<6 {
     precondition(aimSlot(x:(Float(i)-2.5)*0.149,y:0,count:6) == i)
 }
 print("PASS pinch hysteresis, lost landmarks, captions, dock selection, clock")
+
+
+let worldUp = SIMD3<Float>(0,1,0)
+for yaw: Float in [-3,-0.35,0,0.7,3.1] {
+    let turn = simd_quatf(angle:yaw,axis:worldUp)
+    let pitch = simd_quatf(angle:0.32,axis:SIMD3<Float>(1,0,0))
+    let roll = simd_quatf(angle:-0.15,axis:SIMD3<Float>(0,0,1))
+    var pose = simd_float4x4(turn * pitch * roll)
+    pose.columns.3 = SIMD4(1.5,2,3,1)
+    let base = levelReference(pose)!
+    precondition(simd_distance(base * SIMD4<Float>(worldUp,0), SIMD4<Float>(worldUp,0)) < 0.0001)
+    precondition(simd_distance((base * pose).columns.3,SIMD4<Float>(0,0,0,1)) < 0.0001)
+    let level = base * simd_float4x4(turn)
+    precondition(simd_distance(level.columns.2,SIMD4<Float>(0,0,1,0)) < 0.0001)
+}
+let ceiling = simd_float4x4(simd_quatf(angle:Float.pi/2,axis:SIMD3<Float>(1,0,0)))
+precondition(levelReference(ceiling) == nil)
+var roomPosition = RoomPosition()
+roomPosition.update(.zero,reliable:true)
+roomPosition.update(SIMD3(0.06,0,0),reliable:true)
+roomPosition.update(SIMD3(0.09,0,0),reliable:false)
+precondition(roomPosition.offset.x == 0.06)
+roomPosition.update(SIMD3(1,0,0),reliable:true)
+precondition(abs(roomPosition.offset.x-0.06) < 0.0001)
+roomPosition.update(SIMD3(1.01,0,0),reliable:true)
+precondition(abs(roomPosition.offset.x-0.07) < 0.0001)
+var drag = WindowDrag()
+let original = SIMD2<Float>(0.1,0.19)
+let first = drag.place(original,at:SIMD2(-0.1,-0.22))
+precondition(simd_distance(first,original)<0.0001)
+let moved = drag.place(first,at:SIMD2(-0.04,-0.20))
+precondition(simd_distance(moved,SIMD2(0.16,0.21))<0.0001)
+precondition(drag.place(moved,at:SIMD2(2,2)) == moved)
+let calibration = SIMD4<Float>(0.7,1.2,0.49,0.52)
+let tip = fingertipRay(SIMD2(0.56,0.72),calibration)
+precondition(simd_distance(tip,SIMD2(0.1,0.2))<0.0001)
+print("PASS level horizon, yaw recenter, position recovery, grab offset, fingertip projection")

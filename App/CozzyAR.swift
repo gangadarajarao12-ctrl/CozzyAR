@@ -1,6 +1,7 @@
 import SwiftUI
 import MetalKit
 import WebKit
+import AVFoundation
 import UniformTypeIdentifiers
 import GameController
 
@@ -36,6 +37,7 @@ struct CozzyARApp: App {
                             studio.format = .side
                         }
                         studio.start(test:args.contains("--grid") || args.contains("--offsets"))
+                        if args.contains("--apps") { studio.run(.apps) }
                     }
                 }
                 #endif
@@ -83,7 +85,7 @@ struct Headset: UIViewRepresentable {
 }
 
 enum Menu: String,Identifiable {
-    case optics, browser, desktop, help, media
+    case optics, browser, desktop, help, media, hands, youtube, anime
     var id:String { rawValue }
 }
 
@@ -91,6 +93,7 @@ struct Launch:View {
     @ObservedObject var studio: Studio
     @State private var sheet: Menu?
     @State private var pick = false
+    @State private var wantsHands = false
     @State private var wantsTest = false
     @State private var wantsStream = false
     @State private var accepted = false
@@ -113,20 +116,26 @@ struct Launch:View {
                         Button { sheet = .help } label: { Image(systemName:"questionmark.circle").font(.title2) }.padding(.leading,6)
                     }.font(.subheadline.weight(.medium))
                     Spacer()
-                    Text("02   /   ORBITAL LOUNGE").tracking(2).font(.system(size:11,weight:.bold)).foregroundStyle(ice)
+                    Text("03   /   ORBITAL LOUNGE").tracking(2).font(.system(size:11,weight:.bold)).foregroundStyle(ice)
                     Text("Your private orbit").font(.system(size:min(52,geo.size.height*0.117),weight:.semibold,design:.rounded))
                     HStack(spacing:12) {
                         Button { proceed() } label: {
                             Label(studio.info.isEmpty ? "Enter orbit" : "Open cinema",systemImage:"play.fill")
                                 .font(.headline).padding(.horizontal,22).frame(height:50).foregroundStyle(.black).background(.white,in:Capsule())
                         }
-                        Button { sheet = .media } label: {
-                            Label(studio.info.isEmpty ? "Choose a file" : studio.info,systemImage:"film")
-                                .lineLimit(1).truncationMode(.middle).frame(maxWidth:260,alignment:.leading)
+                        Button { sheet = .hands } label: {
+                            Label(studio.lens.hands ? "Check hands" : "Hands off",systemImage:"hand.raised.fill")
+                                .font(.headline).padding(.horizontal,18).frame(height:50)
+                                .background(.ultraThinMaterial,in:Capsule())
+                        }
+                        if !studio.info.isEmpty {
+                            Text(studio.info).font(.caption).lineLimit(1).truncationMode(.middle)
                         }
                     }
                     Spacer()
                     HStack(spacing:9) {
+                        launchItem("YouTube","play.rectangle.fill") { sheet = .youtube }
+                        launchItem("Crunchyroll","sparkles.tv") { sheet = .anime }
                         launchItem("Library","folder.fill") { sheet = .media }
                         launchItem("Web","safari.fill") { sheet = .browser }
                         launchItem("PC screen","display") { sheet = .desktop }
@@ -136,35 +145,48 @@ struct Launch:View {
             }.frame(width:geo.size.width,height:geo.size.height)
         }.ignoresSafeArea()
         .sheet(item:$sheet,onDismiss:{
-            if wantsTest || wantsStream { proceed() }
+            if wantsTest || wantsStream || wantsHands { proceed() }
         }) { option in
             switch option {
-            case .browser: Browser(studio:studio)
+            case .browser: Browser(studio:studio,initial:"")
+            case .youtube: Browser(studio:studio,initial:"https://www.youtube.com")
+            case .anime: Browser(studio:studio,initial:"https://www.crunchyroll.com")
+            case .hands: HandsPanel(studio:studio) { wantsHands = true; sheet = nil }
             case .optics: Optics(studio:studio) { wantsTest = true; sheet = nil }
             case .desktop: DesktopPanel(studio:studio) { wantsStream = true; sheet = nil }
             case .media: Library(studio:studio)
             case .help: HelpPanel()
             }
         }
+        .onAppear {
+            if let menu = studio.nextMenu {
+                studio.nextMenu = nil
+                sheet = menu
+            }
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--hands-panel") { sheet = .hands }
+            #endif
+        }
         .alert("Stay seated",isPresented:$consent) {
-            Button("Cancel",role:.cancel) { wantsTest = false; wantsStream = false }
+            Button("Cancel",role:.cancel) { wantsTest = false; wantsStream = false; wantsHands = false }
             Button("Continue") { accepted = true; proceed() }
         } message: {
             Text("Use a clear seated space. Camera views may lag and lack depth. Stop if uncomfortable. Hold the screen or press Options to exit. Double-tap to recenter.")
         }
     }
     func proceed() {
-        if !accepted { consent = true; return }
-        studio.start(test:wantsTest,live:wantsStream)
+        if !wantsHands && !accepted { consent = true; return }
+        studio.start(test:wantsTest,live:wantsStream,check:wantsHands)
+        wantsHands = false
         wantsTest = false
         wantsStream = false
     }
     func launchItem(_ text:String,_ icon:String,_ action:@escaping ()->Void) -> some View {
         Button(action:action) {
-            HStack {
+            VStack(spacing:5) {
                 Image(systemName:icon).foregroundStyle(ice).font(.system(size:19))
                 Text(text).font(.system(size:15,weight:.medium)).lineLimit(1).minimumScaleFactor(0.75)
-            }.frame(maxWidth:.infinity,minHeight:55)
+            }.frame(maxWidth:.infinity,minHeight:68)
             .background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:19))
             .overlay(RoundedRectangle(cornerRadius:19).stroke(.white.opacity(0.21)))
         }
@@ -241,7 +263,7 @@ struct Optics:View {
                     studio.lens.stereo = true
                 }
             } header: {
-                Text("IRUSU Monster   •   0.2")
+                Text("IRUSU Monster   •   0.3")
             } footer: {
                 Text("Set lens centers to the distance between the two lenses. Choose Centered if the phone sits in the middle of the holder. The stationary grid has one gold dot per eye. Tap to exit. Stop if you see double or feel strain.")
             }
@@ -288,6 +310,41 @@ struct Optics:View {
     }
 }
 
+struct HandsPanel: View {
+    @ObservedObject var studio: Studio
+    let check: () -> Void
+    @Environment(\.openURL) var openURL
+    @Environment(\.scenePhase) var phase
+    @State private var permission = AVCaptureDevice.authorizationStatus(for:.video)
+    var body: some View {
+        SheetBody(title:"Hand tracking") {
+            Section {
+                Toggle("Pinch to select in the headset",isOn:$studio.lens.hands)
+                if permission == .denied {
+                    Button("Open camera settings") {
+                        if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) }
+                    }
+                } else if permission == .restricted {
+                    Text("Camera access is restricted on this phone.")
+                } else {
+                    Button(action:check) { Label("Test with rear camera",systemImage:"camera.viewfinder") }
+                }
+            } footer: {
+                Text("Take the phone out of the headset. Hold it sideways with the port on the right. Show your whole hand to the back camera in good light. Bring the gold thumb and mint index dots together. Look for Pinch OK, then tap to exit.")
+            }
+            Section("In the headset") {
+                Text("Uncover the rear camera. Aim the white ring with your head, pinch to select and open your fingers to reset. The dots show your fingertips. The ring shows the target.")
+                Toggle("Resize with two pinches",isOn:$studio.lens.twoHands).disabled(!studio.lens.hands)
+                Toggle("Select with a 1.5 second gaze",isOn:$studio.lens.dwell)
+            }
+        }
+        .onChange(of:phase) { _, value in
+            if value == .active { permission = AVCaptureDevice.authorizationStatus(for:.video) }
+        }
+        .onDisappear { studio.lens.save() }
+    }
+}
+
 struct DesktopPanel:View {
     @ObservedObject var studio:Studio
     let open:()->Void
@@ -307,6 +364,7 @@ struct HelpPanel:View {
     var body:some View {
         SheetBody(title:"Quick guide") {
             Text("Use landscape with the charging port to your right. Look at a control and pinch thumb to index finger, or tap anywhere. A green ring means a hand is visible.")
+            Text("Apps opens shortcuts. Anime opens Crunchyroll. Remove the phone to use websites and pick files. In a movie, use Layout → Apps. Check hands runs a handheld camera test.")
             Text("Tap away from the dock to hide or reveal it. Double-tap to recenter. Hold the screen to exit. Move follows your aim until you tap again. It moves the clock when visible, otherwise the movie.")
             Text("DualShock 4 • left stick aims, × selects, ○ toggles the dock, △ recenters, □ plays or pauses, L1 and R1 resize. Options exits.")
             Text("Stay seated. Take off the headset before walking or using the Library, Web or PC setup screens. Stop if you feel dizzy or see double.")
@@ -317,8 +375,17 @@ struct HelpPanel:View {
 struct Browser:View {
     @Environment(\.dismiss) var dismiss
     @ObservedObject var studio:Studio
-    @State private var web = WKWebView()
-    @State private var address = "https://www.crunchyroll.com"
+    @State private var web: WKWebView
+    @State private var address: String
+    @State private var empty: Bool
+    init(studio: Studio, initial: String) {
+        self.studio = studio
+        let configuration = WKWebViewConfiguration()
+        configuration.allowsInlineMediaPlayback = true
+        _web = State(initialValue:WKWebView(frame:.zero,configuration:configuration))
+        _address = State(initialValue:initial)
+        _empty = State(initialValue:initial.isEmpty)
+    }
     @State private var note = ""
     var body:some View {
         VStack(spacing:6) {
@@ -326,6 +393,11 @@ struct Browser:View {
                 Button { web.goBack() } label: { Image(systemName:"chevron.left") }
                 TextField("https://",text:$address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).onSubmit(go)
                 Button("Go",action:go)
+                Button { web.reload() } label: { Image(systemName:"arrow.clockwise") }.disabled(empty)
+                Button {
+                    guard let page = web.url ?? URL(string:address), page.scheme == "https" else { return }
+                    UIApplication.shared.open(page)
+                } label: { Image(systemName:"safari") }.disabled(empty)
                 Button("Pin still") {
                     web.takeSnapshot(with:nil) { image,_ in
                         guard let image else { note = "Couldn't capture this page."; return }
@@ -338,13 +410,24 @@ struct Browser:View {
                 Button("Done") { dismiss() }
             }.padding(.horizontal)
             Text(note.isEmpty ? "Handheld browser • Pin still saves a static page view. Protected video may be blank." : note).font(.caption)
-            WebSurface(web:web)
-        }.padding(.top,10).onAppear { go() }
+            if empty {
+                Spacer()
+                Text("Enter a website or choose a shortcut").font(.headline)
+                HStack(spacing:20) {
+                    Button("YouTube") { address = "https://www.youtube.com"; go() }
+                    Button("Crunchyroll") { address = "https://www.crunchyroll.com"; go() }
+                }.buttonStyle(.bordered)
+                Spacer()
+            } else {
+                WebSurface(web:web)
+            }
+        }.padding(.top,10).onAppear { if !empty { go() } }
     }
     func go() {
         let raw = address.contains("://") ? address : "https://"+address
         guard let url = URL(string:raw), url.scheme == "https", url.host != nil else { note = "Use an HTTPS website."; return }
         note = ""
+        empty = false
         web.load(URLRequest(url:url))
     }
 }

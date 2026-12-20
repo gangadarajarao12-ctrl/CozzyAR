@@ -36,7 +36,7 @@ final class Renderer {
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
         pipeline = try device.makeRenderPipelineState(descriptor:desc)
         let sky = try MTKTextureLoader(device:device).newTexture(cgImage:image,options:[.SRGB:false])
-        textures = Array(repeating:sky,count:8)
+        textures = Array(repeating:sky,count:9)
         guard CVMetalTextureCacheCreate(nil,nil,device,nil,&cache) == kCVReturnSuccess else {
             throw RenderError(message:"Video texture cache unavailable.")
         }
@@ -46,7 +46,7 @@ final class Renderer {
         }
     }
     func reset() {
-        for i in 1...7 { textures[i] = textures[0] }
+        for i in 1...8 { textures[i] = textures[0] }
         filmRef = nil
         refs.removeAll()
         if let cache { CVMetalTextureCacheFlush(cache,0) }
@@ -76,6 +76,15 @@ final class Renderer {
         guard status == kCVReturnSuccess, let cv = bridge, let tex = CVMetalTextureGetTexture(cv) else { return false }
         if slot == 1 { filmRef = cv } else { refs.append(cv) }
         textures[slot] = tex
+        return true
+    }
+    func setCamera(_ pixel: CVPixelBuffer) -> Bool {
+        // Drop the draw if either plane fails. Never show a mismatched pair.
+        guard CVPixelBufferGetPlaneCount(pixel) == 2,
+              use(pixel,4,.r8Unorm), use(pixel,5,.rg8Unorm,1) else {
+            refs.removeAll(keepingCapacity:true)
+            return false
+        }
         return true
     }
     func draw(_ view: MTKView, _ values: [SIMD4<Float>]) {
@@ -174,6 +183,12 @@ enum Glass {
                 }
                 text(item.rawValue,CGRect(x:x+3,y:119,width:158,height:46),26,tint)
             }
+        }
+    }
+    static func status(_ message:String) -> UIImage {
+        draw(CGSize(width:900,height:112)) {
+            plate(CGRect(x:0,y:0,width:900,height:112),55,ink)
+            text(message,CGRect(x:20,y:27,width:860,height:66),47,.systemMint)
         }
     }
     static func tile(_ title:String,_ line:String,_ detail:String) -> UIImage {

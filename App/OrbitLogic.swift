@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 func viewport(_ native:CGSize,scale:CGFloat) -> CGSize {
     guard native.width.isFinite, native.height.isFinite, min(native.width,native.height) >= 100,
@@ -134,4 +135,49 @@ func aimSlot(x: Float, y: Float, count: Int) -> Int? {
     let p = x / 0.149 + Float(count) * 0.5
     guard p >= 0 && p < Float(count) else { return nil }
     return Int(p)
+}
+
+
+// Build the recenter transform from a horizontal heading, never from initial tilt.
+// Both ARKit and our converted device-motion basis have world up along +Y.
+func levelReference(_ pose: simd_float4x4) -> simd_float4x4? {
+    let rear = SIMD3<Float>(pose.columns.2.x,0,pose.columns.2.z)
+    guard simd_length(rear) > 0.15 else { return nil }
+    let z = simd_normalize(rear)
+    let y = SIMD3<Float>(0,1,0)
+    let x = simd_cross(y,z)
+    return simd_float4x4(columns:(SIMD4(x,0),SIMD4(y,0),SIMD4(z,0),pose.columns.3)).inverse
+}
+
+struct RoomPosition {
+    private var previous: SIMD3<Float>?
+    private var correction = SIMD3<Float>.zero
+    private(set) var offset = SIMD3<Float>.zero
+
+    mutating func update(_ position: SIMD3<Float>, reliable: Bool) {
+        guard reliable, simd_length_squared(position).isFinite else { return }
+        // Absorb a discontinuity in the tracking origin, preserving heading and
+        // the last displayed location. Ordinary movement remains absolute.
+        if let previous, simd_distance(position,previous) > 0.18 {
+            correction = position - offset
+        } else if previous == nil {
+            correction = position
+        }
+        previous = position
+        offset = position - correction
+    }
+}
+
+// Grab at the aim point without teleporting the window's center to the Move button.
+struct WindowDrag {
+    private var grab: SIMD2<Float>?
+    mutating func place(_ start: SIMD2<Float>, at hit: SIMD2<Float>?) -> SIMD2<Float> {
+        guard let hit, abs(hit.x) < 1.8, abs(hit.y) < 1.2 else { return start }
+        if grab == nil { grab = start - hit }
+        return simd_clamp(hit + (grab ?? .zero), SIMD2(-1.4,-0.8), SIMD2(1.4,0.8))
+    }
+}
+
+func fingertipRay(_ location: SIMD2<Float>, _ camera: SIMD4<Float>) -> SIMD2<Float> {
+    SIMD2((location.x-camera.z)/camera.x, (location.y+camera.w-1)/camera.y)
 }
