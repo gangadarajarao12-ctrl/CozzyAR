@@ -27,7 +27,8 @@ struct Grip {
             if !closing { candidate = -10 }
             return false
         }
-        if t-candidate > 0.115 { candidate = t; return false }
+        // Two consecutive valid captures can be 125 ms apart under load.
+        if t-candidate > 0.14 { candidate = t; return false }
         guard t-candidate >= 0.014 else { return false }
         closed = true
         closing = false
@@ -45,6 +46,7 @@ struct HandMotion {
     var last = -10.0
     var alpha: Float = 0
     var resetID = 0
+    private var wristOffset: Point2?
     mutating func ingest(_ observation:HandSample, at now:Double) {
         guard now > last, observation.joints.count == 21 else { return }
         let changed = now-last > 0.23 || (observation.joints[0].flatMap { p in
@@ -63,6 +65,10 @@ struct HandMotion {
             target[i] = old + (p-old)*a
             stamped[i] = now
         }
+        if stamped[0] == now, stamped[5] == now, stamped[17] == now,
+           let w = target[0], let index = target[5], let little = target[17] {
+            wristOffset = w - (index+little)*0.5
+        }
         last = now
     }
     mutating func tick(_ time:Double, _ dt:Float) {
@@ -71,13 +77,22 @@ struct HandMotion {
         alpha = min(fade,alpha + dt*20)
         guard alpha > 0 else { return }
         for i in 0..<21 {
-            guard let goal = target[i], time-stamped[i] < (age > 0.1 ? 0.28 : 0.14) else {
+            // Fade the last complete observation. Never revive a joint that
+            // expired before the whole hand disappeared.
+            guard let goal = target[i], stamped[i] == last || time-stamped[i] < 0.14 else {
                 rendered[i] = nil
                 continue
             }
             let old = rendered[i] ?? goal
             let follow = min(98,40+simd_distance(old,goal)*750)
             rendered[i] = old+(goal-old)*(1-exp(-follow*dt))
+        }
+        // Follow two observed knuckles briefly if the wrist leaves the frame.
+        // This estimate is display-only. Pose and click decisions use measured data.
+        if stamped[0] < last, last-stamped[0] < 0.45,
+           stamped[5] == last, stamped[17] == last, let delta = wristOffset,
+           let index = rendered[5], let little = rendered[17] {
+            rendered[0] = (index+little)*0.5 + delta
         }
     }
     var tips:SIMD4<Float>? {
@@ -91,8 +106,12 @@ struct GestureCoach {
     var message = "", until = -10.0
     var gaps = [Float]()
     var calibrated:Float?
+    private var lastGap = -10.0
     mutating func observe(_ gap:Float?, at time:Double) {
-        guard step == 1, let gap, gap >= 0, gap < 0.43 else { return }
+        guard step == 1, time > lastGap else { return }
+        if time-lastGap > 0.16 || (gap ?? 0) >= 0.50 { gaps.removeAll(keepingCapacity:true) }
+        guard let gap, gap >= 0, gap < 0.43 else { return }
+        lastGap = time
         gaps.append(gap)
         if gaps.count >= 8 {
             let median = gaps.sorted()[gaps.count/2]
@@ -104,14 +123,17 @@ struct GestureCoach {
     }
     mutating func pose(_ sign:PoseSign, _ t:Double) {
         if sign == .palm && step == 0 { step = 1 }
-        if sign == .fist && step == 3 { step = 4 }
+        else if sign == .fist && step == 3 { step = 4 }
+        else { return }
         message = sign == .palm ? "Palm OK" : "Fist OK"
         until = t+0.55
     }
     mutating func pinch(_ t:Double) {
+        guard step == 2 || step == 4 else { return }
         pinches += 1
         if step == 2 { step = 3 }
-        if step != 1 { message = "Pinch OK  ·  \(pinches)"; until = t+0.7 }
+        message = "Pinch OK  ·  \(pinches)"
+        until = t+0.7
     }
     func instruction(_ now:Double) -> String {
         if now < until { return message }

@@ -7,8 +7,14 @@ struct HandSample {
     // Wrist followed by thumb, index, middle, ring, little finger (four joints each).
     var joints: [Point2?]
     var gap: Float?
+    var palmRoot: Point2? {
+        guard joints.count == 21 else { return nil }
+        if let middle = joints[9] { return middle }
+        if let index = joints[5], let ring = joints[13] { return (index+ring)*0.5 }
+        return joints[5] ?? joints[13]
+    }
     var sign: PoseSign {
-        guard joints.count == 21, let wrist = joints[0], let root = joints[9] else { return .neutral }
+        guard let root = palmRoot, let wrist = joints[0] else { return .neutral }
         let span = simd_distance(wrist,root)
         guard span > 0.035 else { return .neutral }
         var extended = 0, bent = 0

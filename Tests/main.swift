@@ -296,3 +296,23 @@ _ = slowGrip.sample(0.90,at:30)
 _ = slowGrip.sample(0.18,at:30.125)
 verifyReplay(slowGrip.sample(0.20,at:30.25),"intentional pinch works at eight scans per second")
 if replayFailures != 0 { print("Failed hand replays: \(replayFailures)"); exit(1) }
+
+// Returning from limited AR tracking must not move a seated viewer's windows.
+var recovery = RoomPosition()
+recovery.update(.zero,reliable:true)
+recovery.update(SIMD3(0.04,0,0),reliable:true)
+recovery.update(SIMD3(0.09,0,0),reliable:false)
+recovery.update(SIMD3(0.12,0,0),reliable:true)
+verifyReplay(abs(recovery.offset.x-0.04) < 0.0001,"no small window jump when tracking recovers")
+recovery.update(SIMD3(0.13,0,0),reliable:true)
+verifyReplay(abs(recovery.offset.x-0.05) < 0.0001,"normal motion resumes after recovery")
+var fragmented = PoseHold()
+for i in 0...4 { _ = fragmented.update(.palm,point:.zero,now:40+0.1*Double(i)) }
+verifyReplay(fragmented.update(.palm,point:.zero,now:40.58) == nil,"a palm cannot fire across an input timeout")
+var sparse = Grip()
+_ = sparse.sample(0.8,at:41)
+_ = sparse.sample(0.15,at:41.02)
+_ = sparse.sample(0.14,at:41.07)
+_ = sparse.sample(nil,at:41.22)
+verifyReplay(!sparse.closed,"a missing pinch releases at the same deadline as drawing")
+if replayFailures != 0 { print("Failed continuity replays: \(replayFailures)"); exit(1) }

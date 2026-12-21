@@ -202,7 +202,7 @@ final class Tracking: NSObject, ARSessionDelegate {
             return
         }
         _ = spread.ratio(nil)
-        if let held = poseHold.update(sign,point:sample.joints[9] ?? .zero,now:captured) {
+        if let held = poseHold.update(sign,point:sample.palmRoot ?? .zero,now:captured) {
             if coaching { coach.pose(held,captured) } else { signalPose?(held) }
         }
         if sign == .fist {

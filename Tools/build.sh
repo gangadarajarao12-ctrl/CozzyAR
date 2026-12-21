@@ -2,8 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-swiftc App/OrbitLogic.swift App/Spatial.swift App/Motion.swift Tests/main.swift -o build/test-logic
-build/test-logic
+swiftc -profile-generate -profile-coverage-mapping App/OrbitLogic.swift App/Spatial.swift App/Motion.swift Tests/main.swift -o build/test-logic
+LLVM_PROFILE_FILE="$PWD/build/logic.profraw" build/test-logic
+xcrun llvm-profdata merge -sparse build/logic.profraw -o build/logic.profdata
+xcrun llvm-cov report build/test-logic -instr-profile=build/logic.profdata -ignore-filename-regex='Tests/main.swift'
 if xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
     cp App/Scene.metal.txt build/Scene.metal
     xcrun -sdk iphoneos metal -c build/Scene.metal -o build/Scene.air
