@@ -37,6 +37,7 @@ final class Workspace {
     var opened = -10.0
     var current = [Panel:Point2]()
     var lastIdentity = 0
+    var aimIsLive = true
     var latched:Point2?
     var lastPointer = -10.0
     var controllerUntil = 0.0, heldSince = 0.0
@@ -51,7 +52,7 @@ final class Workspace {
     var lastKey: (Int,Double)?
     var lastSlot: (Int,Double)?
     var hoverSince = 0.0, fired = false
-    var lastDraw = 0.0
+    var lastDraw = 0.0, clockRefresh = 0.0
     var handVisible = false
     var panelSize = Point2.zero
     var photoSize:Point2 {
@@ -290,6 +291,7 @@ extension Studio {
         case "−": resizeActive(0.86)
         case "+": resizeActive(1.16)
         case "Switch","Restart": ui.round.restart(now,change:key == "Switch")
+        case "Night": ui.round.restart(now,night:!ui.round.night)
         case "Previous","Next":
             let n = ui.photos.count
             if n > 0 {
@@ -315,6 +317,15 @@ extension Studio {
         tracking.drawStep(now,dt)
         let pose = tracking.primary
         let seen = handOn && tracking.ready && pose.alpha > 0
+        ui.aimIsLive = validAim(fingers:handOn && ui.fingers,controller:now<ui.controllerUntil,
+                                 age:now-pose.stamped[8],fist:tracking.lastSign == .fist)
+        if !ui.aimIsLive {
+            ui.pendingPinch = false
+            ui.hoverSince = now
+            gazeStart = now
+            ui.lastSlot = nil
+            ui.lastKey = nil
+        }
         let art = renderer?.hands
         art?.segments.removeAll(keepingCapacity:true)
         if seen && (ui.bones || practice) {
@@ -324,11 +335,13 @@ extension Studio {
             art?.add(tracking.secondary,false,amount,wire)
         }
         ui.handVisible = art?.segments.isEmpty == false
-        if !practice && !grid && ui.fingers && now > ui.controllerUntil {
+        if handOn && !practice && !grid && ui.fingers && now > ui.controllerUntil {
             if ui.lastIdentity != pose.resetID {
                 ui.lastIdentity = pose.resetID
                 ui.latched = nil
                 ui.pointerDown = false
+                ui.drawing = false
+                ui.handPoint = nil
                 ui.movingPanel = nil
             }
             if seen, now-pose.stamped[8] < 0.135, let pt = pose.rendered[8], tracking.lastSign != .fist {
@@ -418,7 +431,7 @@ extension Studio {
             }
             if let i {
                 ui.lastKey = (i,now)
-                if lens.dwell && !ui.fired && now-ui.hoverSince > 1.35 && !ui.pointerDown && !ui.pendingPinch {
+                if ui.aimIsLive && lens.dwell && !ui.fired && now-ui.hoverSince > 1.35 && !ui.pointerDown && !ui.pendingPinch {
                     ui.fired = true
                     pickTool(now,pinch:false)
                 }
@@ -444,7 +457,7 @@ extension Studio {
             ui.movingPanel = nil
             ui.drawing = false
         }
-        if ui.pointerDown && heldPinch && abs(hit.x)<1.7 && abs(hit.y)<1.1 {
+        if ui.aimIsLive && ui.pointerDown && heldPinch && abs(hit.x)<1.7 && abs(hit.y)<1.1 {
             if let panel = ui.movingPanel, now-ui.heldSince > 0.105, simd_distance(ui.grabAt,hit) > 0.018 {
                 placePanel(panel,ui.drag.place(location(panel),at:hit))
                 ui.returned[panel] = nil
@@ -456,10 +469,10 @@ extension Studio {
         if ui.surface == .game {
             let before = ui.round.remaining, points = ui.round.points
             ui.round.update(now)
-            if !ui.round.beat && ui.handPoint != nil && !tracking.pinched { ui.round.score(hit,at:now) }
+            if ui.aimIsLive && !ui.round.beat && ui.handPoint != nil && !tracking.pinched { ui.round.score(hit,at:now) }
             if before != ui.round.remaining || points != ui.round.points || now-ui.round.burst < Double(dt)+0.001 { ui.dirty = true }
         }
-        if ui.surface == .ink && ui.drawing && abs(hit.x)<0.87 && abs(hit.y)<0.86 && ui.highlight == nil {
+        if ui.surface == .ink && ui.drawing && (ui.inkActive || ui.aimIsLive) && abs(hit.x)<0.87 && abs(hit.y)<0.86 && ui.highlight == nil {
             let i = ui.strokes.count-1
             if i >= 0 && ui.strokes[i].path.count < 480 && simd_distance(ui.strokes[i].path.last ?? Point2(repeating:2),hit) > 0.004 {
                 ui.strokes[i].path.append(hit)
@@ -505,6 +518,10 @@ extension Studio {
         tap("Play")
         tap("Switch")
         precondition(ui.round.beat)
+        tap("Night")
+        precondition(ui.round.night)
+        tap("Night")
+        precondition(!ui.round.night)
         tap("Done")
         show(.ring)
         tap("Objects")

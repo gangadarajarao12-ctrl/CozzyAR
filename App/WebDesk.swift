@@ -57,7 +57,7 @@ final class WebDesk:NSObject, WKNavigationDelegate {
             layer.instanceDelay = 0
             layer.instanceTransform = CATransform3DMakeTranslation(layout.offset.x,layout.offset.y,0)
         }
-        resize()
+        UIView.performWithoutAnimation { resize() }
         for (i,name) in ["Apps","Back","Home","Find","Tab","−","+","Play"].enumerated() {
             let b = button(name,CGRect(x:5+CGFloat(i)*53.6,y:4,width:51,height:33))
             buttons.append(b)
@@ -94,7 +94,9 @@ final class WebDesk:NSObject, WKNavigationDelegate {
     }
     private func resize() {
         let fit = min(layout.primary.width/size.width,layout.primary.height/size.height)
-        panel.transform = CGAffineTransform(scaleX:fit*scale,y:fit*scale)
+        UIView.animate(withDuration:0.16,delay:0,options:[.beginFromCurrentState,.allowUserInteraction]) {
+            self.panel.transform = CGAffineTransform(scaleX:fit*self.scale,y:fit*self.scale)
+        }
     }
     private func button(_ name:String,_ rect:CGRect) -> UIButton {
         let b = UIButton(type:.custom)
@@ -247,18 +249,19 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         if let hover { tapped(hover) }
         else if keyboard.isHidden { activate(CGPoint(x:point.x,y:point.y-40)) }
     }
-    func update(_ studio:Studio, now:Double) -> Bool {
-        if studio.ui.isRing || !studio.dock { dismiss(); return true }
+    func update(_ studio:Studio, now:Double) {
+        if studio.ui.isRing || !studio.dock { dismiss(); return }
         if toastUntil > 0 && now > toastUntil { toastUntil = -10; label() }
         var p = studio.pointer
         if studio.ui.handPoint == nil && now > studio.ui.controllerUntil && !studio.lens.viewer.still {
             let dir = studio.tracking.transform.columns.2
             p = Point2(-dir.x,-dir.y)
         }
-        let x = min(437,max(0,219+CGFloat(p.x)*475))
-        let y = min(305,max(0,153-CGFloat(p.y)*440))
+        let x = min(437,max(0,219+CGFloat(p.x)*505))
+        let y = min(305,max(0,153-CGFloat(p.y)*540))
         point = CGPoint(x:x,y:y)
         cursor.center = point
+        cursor.layer.borderColor = studio.ui.aimIsLive ? UIColor.white.cgColor : UIColor.systemOrange.cgColor
         let b = buttons.first { $0.frame.contains(point) } ?? letters.first {
             !keyboard.isHidden && $0.frame.contains(CGPoint(x:x,y:y-40))
         }
@@ -271,12 +274,12 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         cursor.transform = CGAffineTransform(scaleX:k,y:k)
         if studio.ui.pendingPinch {
             studio.ui.pendingPinch = false
-            if hover != nil { select(); return true }
+            if hover != nil { select(); return }
             if keyboard.isHidden { down = point; swiping = false }
         }
         if let anchor = down {
             let tracking = studio.tracking
-            if now-tracking.lastHand > 0.14 { down = nil; return true }
+            if now-tracking.lastHand > 0.14 || !studio.ui.aimIsLive { down = nil; return }
             if !tracking.usablePinch {
                 down = nil
                 if !swiping, let gap = tracking.samples.first?.gap, gap > tracking.threshold+0.16 {
@@ -289,7 +292,6 @@ final class WebDesk:NSObject, WKNavigationDelegate {
                 down = point
             }
         }
-        return true
     }
     func dismiss() {
         studio?.closeWeb()

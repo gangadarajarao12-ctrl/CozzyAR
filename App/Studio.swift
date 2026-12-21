@@ -334,7 +334,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         if let index { ui.lastSlot = (index,now) }
         var progress:Float = 0
         if focused != index { focused = index; gazeStart = now; stationary = false }
-        if let i = index, !ui.pendingPinch, lens.dwell && !stationary && gazeStart > 0 && actions[i] != .pin {
+        if let i = index, ui.aimIsLive, !ui.pendingPinch, lens.dwell && !stationary && gazeStart > 0 && actions[i] != .pin {
             progress = min(1,Float((now-gazeStart)/1.5))
             if progress >= 1 { stationary = true; press() }
         }
@@ -343,7 +343,8 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         return progress
     }
     func updateGlass(now:Double) {
-        if clock {
+        if clock && now-ui.clockRefresh >= 0.23 {
+            ui.clockRefresh = now
             let time = Date().formatted(date:.omitted,time:.shortened)
             let playback = cinema.video != nil && !streaming
             let line = playback ? clockTime(cinema.elapsed) : time
@@ -367,7 +368,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         let heat = ProcessInfo.processInfo.thermalState
         if heat == .serious || heat == .critical { leave("Session paused. Let the phone cool before continuing."); return }
         if now-began > 1200 { leave("Time for a break. Remove the headset and rest."); return }
-        if !practice && cinema.player.currentItem?.status == .failed && !streaming && !grid {
+        if !practice && cinema.player.currentItem?.status == .failed && !streaming && !grid && browser == nil {
             let msg = cinema.player.currentItem?.error?.localizedDescription ?? "Unsupported video."
             leave(msg); return
         }
@@ -405,10 +406,14 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         let dist = lens.distance
         let h = (dist+o.z)/max(0.001,-ray.z)
         let hit = ray.z < 0 && h > 0 ? SIMD2(o.x+ray.x*h,o.y+ray.y*h)/dist : SIMD2(repeating:Float(2))
-        if let browser {
-            if browser.update(self,now:now) { return }
+        if let browser { browser.update(self,now:now); return }
+        if pc.vr {
+            guard lens.stereo && !tracking.stationary else {
+                leave("For SteamVR, enable Split view, disable Fixed screen and reconnect.")
+                return
+            }
+            pc.sendPose(m,now:now)
         }
-        if pc.vr { pc.sendPose(m,now:now) }
         let progress:Float = grid || practice || pc.vr ? 0 : updateDock(hit,now:now)
         guard active else { return }
         if !grid && !practice {
@@ -443,7 +448,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
             }
             else if now < ui.hintUntil { message = ui.hint }
             else if ui.isRing { message = "Choose an app  •  Fist to close" }
-            else if ui.surface == .game { message = ui.round.beat ? "Pinch the moving light" : "Point at a star to pop it" }
+            else if ui.surface == .game { message = ui.round.night ? "Pinch the shadow in your beam" : ui.round.beat ? "Pinch the moving light" : "Point at a star to pop it" }
             else if ui.surface == .gallery { message = "Photos   •   \(ui.photoIndex+1) of \(ui.photos.count)" }
             else if moving { message = "Aim, then select to place" }
             else if remoteEnabled { message = "Control  ·  Pinch to click  /  Swipe to scroll" }
@@ -514,7 +519,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         p.append(SIMD4(hovered?.round == true ? 1:0,lit,pulse,tracking.primary.alpha))
         let slot = (Float(focused ?? 0)-Float(actions.count-1)*0.5)*0.149
         p.append(SIMD4(slot,slotY,focused == nil ? 0:1,0))
-        p.append(.zero)
+        p.append(SIMD4(ui.surface == .game && ui.round.night ? 1:0,Float(now-ui.round.spawn),0,0))
         p.append(SIMD4(pc.vr && hasTexture ? 1:0,0,0,0))
         renderer.draw(view,p)
     }

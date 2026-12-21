@@ -220,3 +220,18 @@ precondition(perfCheck.reduced)
 for n in 0...550 { perfCheck.tick(5+Double(n)/60,n+151) }
 precondition(!perfCheck.reduced)
 print("PASS hand fade, pinch recovery, repeat suppression, coach, swipes, HTTPS search, load reduction")
+
+precondition(!validAim(fingers:true,controller:false,age:0.15,fist:false))
+precondition(!validAim(fingers:true,controller:false,age:0.04,fist:true))
+precondition(validAim(fingers:true,controller:false,age:0.05,fist:false))
+precondition(validAim(fingers:false,controller:false,age:2,fist:false))
+precondition(validAim(fingers:true,controller:true,age:2,fist:false))
+var cold = Grip()
+for i in 0...4 { precondition(!cold.sample(0.15,at:Double(i)*0.04)) }
+game.restart(60,night:true)
+game.update(61)
+game.score(game.target,at:61)
+precondition(game.night && game.beat && game.points==1)
+game.restart(62,night:false)
+precondition(!game.night && !game.beat)
+print("PASS dwell lockout on loss, initial closed-hand lockout, head fallback, Night Watch")

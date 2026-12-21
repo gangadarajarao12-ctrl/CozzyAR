@@ -9,6 +9,8 @@ final class Tracking: NSObject, ARSessionDelegate {
     private var reference: simd_float4x4?
     private var hand = Grip()
     private let request = VNDetectHumanHandPoseRequest()
+    // Vision reads this retained ARKit buffer on the serial vision queue.
+    private struct Exposure: @unchecked Sendable { let pixels: CVPixelBuffer }
     var primary = HandMotion(), secondary = HandMotion()
     var coach = GestureCoach()
     var coaching = false, constrained = false
@@ -145,18 +147,18 @@ final class Tracking: NSObject, ARSessionDelegate {
         busy = true
         last = frame.timestamp
         let run = generation
-        let image = frame.capturedImage
+        let image = Exposure(pixels:frame.capturedImage)
         let captured = frame.timestamp
         let allowPair = twoHands
         let calibration = Self.intrinsics(frame)
         visionQueue.async { [weak self] in
             guard let detector = self?.request else { return }
-            let detection = autoreleasepool { try? Self.detect(image,allowPair,calibration,detector) }
+            let detection = autoreleasepool { try? Self.detect(image.pixels,allowPair,calibration,detector) }
             let pair = detection?.pair
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
-                guard self.generation == run, CACurrentMediaTime()-captured < 0.25 else { return }
+                guard self.generation == run, CACurrentMediaTime()-captured < 0.16 else { return }
                 self.visionError = detection == nil
                 self.lastScan = captured
                 self.scans += 1
@@ -203,12 +205,12 @@ final class Tracking: NSObject, ARSessionDelegate {
         if let held = poseHold.update(sign,point:sample.joints[9] ?? .zero,now:captured) {
             if coaching { coach.pose(held,captured) } else { signalPose?(held) }
         }
-        if sign == .fist && (sample.gap ?? 1) > hand.threshold {
+        if sign == .fist {
             closing = false
             hand.release()
             return
         }
-        if coaching && sign != .fist {
+        if coaching {
             let was = coach.calibrated
             coach.observe(sample.gap,at:captured)
             if was == nil, let t = coach.calibrated {
@@ -218,6 +220,7 @@ final class Tracking: NSObject, ARSessionDelegate {
             }
         }
         guard captured > suppressUntil else { return }
+        // A neutral open reading after a fist is required before a new selection.
         if hand.sample(sample.gap,at:captured) {
             if coaching { coach.pinch(captured) }
             select?()
@@ -248,9 +251,12 @@ final class Tracking: NSObject, ARSessionDelegate {
             .indexMCP,.indexPIP,.indexDIP,.indexTip,.middleMCP,.middlePIP,.middleDIP,.middleTip,
             .ringMCP,.ringPIP,.ringDIP,.ringTip,.littleMCP,.littlePIP,.littleDIP,.littleTip]
         let points = hands.compactMap { obs -> HandSample? in
-            guard let pts = try? obs.recognizedPoints(.all),
-                  let c = pts[.wrist], let d = pts[.indexMCP], c.confidence > 0.22, d.confidence > 0.22 else { return nil }
-            let span = length(c,d)
+            guard let pts = try? obs.recognizedPoints(.all) else { return nil }
+            let wrist = pts[.wrist], index = pts[.indexMCP], middle = pts[.middleMCP], little = pts[.littleMCP]
+            var span:Float = 0
+            if let c = wrist, c.confidence > 0.22, let d = index, d.confidence > 0.22 { span = length(c,d) }
+            else if let c = wrist, c.confidence > 0.22, let d = middle, d.confidence > 0.28 { span = length(c,d)*0.95 }
+            else if let c = index, let d = little, min(c.confidence,d.confidence) > 0.38 { span = length(c,d)*1.18 }
             guard span > 0.034 else { return nil }
             let joints = names.map { name -> Point2? in
                 guard let point = pts[name], point.confidence > 0.23 else { return nil }

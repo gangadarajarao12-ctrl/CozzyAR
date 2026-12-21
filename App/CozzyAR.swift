@@ -54,6 +54,11 @@ struct CozzyARApp: App {
                             studio.show(.solid)
                             studio.command("Sunset")
                         }
+                        if args.contains("--night") {
+                            studio.clock = false
+                            studio.show(.game)
+                            studio.command("Night")
+                        }
                         if args.contains("--play") { studio.clock = false; studio.show(.game) }
                         if args.contains("--theater") { studio.show(.theater) }
                         if args.contains("--photo"),let image = Renderer.backdrop {
@@ -449,6 +454,7 @@ struct DesktopPanel:View {
 struct HelpPanel:View {
     var body:some View {
         SheetBody(title:"Quick guide") {
+            Text("Check hands → Test with rear camera runs the four-step palm, pinch and fist tutorial. Open your fingers first after losing tracking. Apps → Play → Night starts Night Watch. Pinch the moving shadow in your beam.")
             Text("Keep the charging port on your right. Hold a still open palm for Apps. Point your index finger and pinch to select. Close your fist to hide controls. Grab a panel to drag and release to place. Double-pinch to bring it forward or send it back.")
             Text("Apps → YouTube, Anime, or More → Web opens two views of one page. Find searches, Tab switches pages and Apps returns. Pinch to click or hold and swipe to scroll. If video is missing in either eye, exit. Use Web from the home screen for handheld browsing.")
             Text("Apps → Cinema blends your room with a scene in 25% steps. Keys edits your floating note. Draw with a held pinch. Play switches between pointing and pinch games. More → Reset restores window positions. Anime opens Crunchyroll. Remove the viewer to use login forms or choose files.")

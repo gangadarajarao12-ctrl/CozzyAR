@@ -118,7 +118,7 @@ enum Pads {
             row([numbers ? "ABC" : "123","Space","Erase","Done"],-0.255,0.78)
         case .ink: row(["Color","Undo","Clear","Done"],-0.35,0.78)
         case .solid: row(["Shape","Spin","−","+","Done"],-0.35,0.82)
-        case .game: row(["Restart","Switch","Done"],-0.35,0.67)
+        case .game: row(["Restart","Switch","Night","Done"],-0.35,0.82)
         case .gallery: row(["Previous","Expand","Next","Hide","Done"],-0.37,0.9)
         case .theater:
             row(["Room","Orbit","Void","Sunset"],0.17,0.87)
@@ -133,7 +133,7 @@ enum Pads {
 
 // A short round. Target trajectories are time based, independent of render rate.
 struct StarRound {
-    var beat = false
+    var beat = false, night = false
     var points = 0
     var misses = 0
     var began = 0.0
@@ -143,9 +143,11 @@ struct StarRound {
     var remaining = 30
     var burst = -10.0
     var burstAt = Point2.zero
-    mutating func restart(_ now:Double, change:Bool = false) {
-        let kind = change ? !beat : beat
+    mutating func restart(_ now:Double, change:Bool = false,night desired:Bool? = nil) {
+        let dark = desired ?? (change ? false : night)
+        let kind = dark || (desired == nil && (change ? !beat : beat))
         self = StarRound()
+        night = dark
         beat = kind
         began = now
         next(now)
@@ -160,7 +162,11 @@ struct StarRound {
         guard remaining > 0 else { return }
         let age = Float(now-spawn)
         if !beat { target.y = -0.205 + age*(0.19 + Float(min(points,20))*0.007) }
-        if target.y > 0.27 || (beat && age > 1.65) {
+        if night {
+            target.x = Float(cos(Double(sequence)*2.4+age*0.62))*0.29
+            target.y = Float(sin(Double(sequence)*1.7+age*1.15))*0.15
+        }
+        if target.y > 0.27 || (beat && age > (night ? 2.4 : 1.65)) {
             misses += 1
             next(now)
         }

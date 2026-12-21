@@ -55,7 +55,7 @@ extension Glass {
                 plate(CGRect(x:199,y:190,width:802,height:86),42,dim)
                 let g = ui.round
                 let score = g.remaining > 0 ? "\(g.remaining)s" : "Complete"
-                let title = g.beat ? "PINCH RUSH" : "STAR POP"
+                let title = g.night ? "NIGHT WATCH" : g.beat ? "PINCH RUSH" : "STAR POP"
                 if ui.surface == .game { heading("\(title)    /    \(g.points) hits    ·    \(score)",210,36) }
                 if ui.surface == .ink { heading("AIR INK    /    Pinch and draw",210,36) }
                 if ui.surface == .solid { heading("OBJECTS    /    Drag to rotate",210,36) }
@@ -75,26 +75,25 @@ extension Glass {
                 let at = canvas(key.center,1200,1.2)
                 let dx = CGFloat(key.half.x)*1000, dy = CGFloat(key.half.y)*1000
                 let rect = CGRect(x:at.x-dx,y:at.y-dy,width:2*dx,height:2*dy)
-                let hover = false // Hover and press feedback are drawn by Metal.
-                let foreground: UIColor = hover ? dim : .white
+                let foreground: UIColor = .white
                 let accent = key.label == "Color" ? hues[ui.pen] : hues[i % hues.count]
                 if key.round {
                     let circle = UIBezierPath(ovalIn:rect)
-                    (hover ? UIColor.white : dim).setFill()
+                    dim.setFill()
                     circle.fill()
-                    (hover ? UIColor.white : accent.withAlphaComponent(0.85)).setStroke()
-                    circle.lineWidth = hover ? 6 : 3
+                    accent.withAlphaComponent(0.85).setStroke()
+                    circle.lineWidth = 3
                     circle.stroke()
                     let config = UIImage.SymbolConfiguration(pointSize:52,weight:.semibold)
-                    if let icon = UIImage(systemName:key.icon,withConfiguration:config)?.withTintColor(hover ? dim : accent,renderingMode:.alwaysOriginal) {
+                    if let icon = UIImage(systemName:key.icon,withConfiguration:config)?.withTintColor(accent,renderingMode:.alwaysOriginal) {
                         icon.draw(at:CGPoint(x:at.x-icon.size.width/2,y:at.y-15-icon.size.height/2))
                     }
                     text(key.label,CGRect(x:rect.minX,y:at.y+24,width:rect.width,height:44),30,foreground)
                 } else {
                     let fill = UIColor(red:0.09,green:0.15,blue:0.24,alpha:0.97)
-                    plate(rect,24,hover ? .white : fill)
+                    plate(rect,24,fill)
                     let font:CGFloat = key.label.count == 1 ? 45 : (key.label.count >= 6 ? 31 : 35)
-                    text(key.label,CGRect(x:rect.minX,y:at.y-font*0.62,width:rect.width,height:font*1.4),font,key.label == "Color" && !hover ? accent : foreground)
+                    text(key.label,CGRect(x:rect.minX,y:at.y-font*0.62,width:rect.width,height:font*1.4),font,key.label == "Color" ? accent : foreground)
                 }
             }
         }

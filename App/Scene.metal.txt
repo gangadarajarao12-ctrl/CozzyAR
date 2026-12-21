@@ -164,7 +164,6 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
     texture2d<float> drawing [[texture(10)]],texture2d<float> bones [[texture(11)]],
     texture2d<float> photo [[texture(12)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    constexpr sampler wrap(filter::linear, s_address::repeat, t_address::clamp_to_edge);
     bool split = p[3].w > 0.5;
     float eye = split ? (in.uv.x < 0.5 ? -1.0 : 1.0) : 0.0;
     float2 screen = float2(in.uv.x-0.5,0.5-in.uv.y);
@@ -274,7 +273,17 @@ fragment float4 orbitPixel(Vary in [[stage_in]], constant float4 *p [[buffer(0)]
         float2 delta = plane-p[21].xy;
         float r = length(delta);
         float3 tint = p[21].w>0.5 ? float3(1,0.55,0.22) : float3(0.15,1,0.83);
-        if (r < 0.15) {
+        if (p[30].x>0.5) {
+            float beam = 1.0-smoothstep(0.07,0.30,length(uv-p[10].xy));
+            float3 trees = scenery(dir,5,sky,0.0);
+            color=trees*(0.14+0.8*beam)+float3(0.006,0.012,0.029)+beam*float3(0.12,0.09,0.055);
+            float2 spirit=delta/(0.8+0.15*p[30].y);
+            float hood=length((spirit-float2(0,0.012))*float2(1.25,1.0))-0.068;
+            float robe=max(abs(spirit.x)-0.042+spirit.y*0.22,abs(spirit.y+0.044)-0.066);
+            color=mix(color,float3(0.006,0.004,0.022),1.0-smoothstep(0.0,0.007,min(hood,robe)));
+            float lantern=length(float2(abs(spirit.x)-0.019,spirit.y-0.011));
+            color+=float3(1.0,0.40,0.095)*(exp(-100*lantern)+0.48*(1.0-smoothstep(0.004,0.008,lantern)));
+        } else if (r < 0.15) {
             float angle = atan2(delta.x,delta.y)+p[22].w*0.7;
             float shape = p[21].w>0.5 ? 0.052 : 0.052+0.012*cos(5.0*angle);
             color += tint*0.38*exp(-21.0*r);

@@ -7,7 +7,7 @@ struct Grip {
     private(set) var closed = false
     private(set) var closing = false
     private var previous = -10.0, candidate = -10.0
-    private var armed = true
+    private var armed = false
     var threshold:Float = 0.36
     var lastGood:Double { previous }
     mutating func release(requireOpen:Bool = true) {
@@ -17,7 +17,7 @@ struct Grip {
         closing = false
     }
     mutating func sample(_ gap:Float?, at t:Double) -> Bool {
-        if t-previous > 0.16 { release(requireOpen:previous >= 0) }
+        if t-previous > 0.16 { release(requireOpen:true) }
         guard let gap, gap.isFinite, gap >= 0, t > previous else { return false }
         previous = t
         if gap > threshold+0.17 { release(requireOpen:false); return false }
@@ -173,4 +173,10 @@ func searchDestination(_ query:String,site:String) -> URL? {
     var u = URLComponents(string:target.0)
     u?.queryItems = [URLQueryItem(name:target.1,value:value)]
     return u?.url
+}
+
+// Finger dwell starts from scratch on reacquisition. A controller or
+// intentional head aim does not depend on the hand detector.
+func validAim(fingers:Bool, controller:Bool, age:Double, fist:Bool) -> Bool {
+    !fingers || controller || (!fist && age >= 0 && age < 0.12)
 }
