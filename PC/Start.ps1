@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 $venv = Join-Path $PSScriptRoot '.venv'
 $python = Join-Path $venv 'Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $python)) {
-    Write-Host 'Preparing a private Python environment for the screen viewer...'
+    Write-Host 'Preparing a private Python environment for Cozzy AR...'
     python -m venv $venv
     if ($LASTEXITCODE) { throw 'Python 3.12 or newer is required.' }
 }

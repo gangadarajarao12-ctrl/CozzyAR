@@ -23,3 +23,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Optional Windows driver
+
+The PC distribution uses Valve’s OpenVR driver declarations from [OpenVR](https://github.com/ValveSoftware/openvr/tree/89a78f2224fae83a99334ee87609be92daed17f1). See the accompanying PC/SteamVR/LICENSE-OpenVR.txt. The iPhone application does not link to the Windows driver.

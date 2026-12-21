@@ -1,104 +1,75 @@
-# Cozzy AR
+# Cozzy AR 0.5
 
-A personal, landscape iPhone app for a passive phone viewer. This is a development build for seated use. Use the phone outside the headset for setup, file selection, and websites.
+A seated, landscape iPhone viewer with a local cinema, a gesture launcher, a two-tab headset browser, games and an optional Windows companion. The app is designed around the iPhone 17 Pro Max and IRUSU Monster. It uses the same saved lens profile as 0.4. It cannot take over the iOS Home Screen or run installed phone apps inside VR.
 
-## Getting started
+## Install or update
 
-1. Use your own Apple development signing identity. The packaged IPA is unsigned. With your iPhone unlocked and connected to Windows, open [iLoader](https://github.com/nab138/iloader), select the phone, and use its IPA import option for CozzyAR.ipa. Check that the device and account belong to you. Never share a pairing file, passcode, or verification code.
-2. Follow the prompts on your own iPhone. A locally signed app can require [Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) and trusting your developer identity. Developer Mode reduces device security. Stop if a prompt asks to trust an unfamiliar profile, revoke a certificate used by another app, or pay.
-3. With a free personal team, expect [seven-day provisioning](https://developer.apple.com/help/account/basics/about-your-developer-account/). Direct iLoader installation alone does not renew automatically. [SideStore](https://docs.sidestore.io/docs/installation/prerequisites) is a separate optional workflow with its own local VPN, account, and refresh requirements. Its reliability on this phone is unverified.
-4. Turn the phone sideways with the USB port on the right. In **Headset**, disable split view for an initial handheld check. **Check alignment** always shows two stationary targets. A tap exits the grid. Enable split view again before mounting.
-5. Select **Orbit** to see the station or **Void** for a dark background. **Room** mirrors one camera feed to both eyes. Keep the phone stationary when first entering, then double-tap to center. Remove the headset before standing or moving. Do not rely on video for awareness of obstacles. Stop at the first sign of discomfort, heat or double vision.
+Use the 0.5 folder’s CozzyAR.ipa. The IPA is an unsigned arm64 build for a real iPhone. Use the same iLoader account and the same phone to update in place. Keep the existing app installed to retain its data. Import IPA in iLoader signs and installs the build. Handle your own Apple sign-in and device prompts. Stop on an unexpected identity, certificate revocation or charge. Check for **05 / ORBITAL LOUNGE**. An installation with a free personal team is temporary and needs renewal.
 
-## Version 0.4
+## First minute with the phone out of the headset
 
-Open **Check hands → Test with rear camera** before putting the phone in the viewer. Use landscape with the USB port on the right. Hold your whole hand in good light in front of the uncovered rear camera. Look for the skeleton and the mint index and gold thumb markers. Bring the dots together until **Pinch OK** appears. Tap to leave. The test can run even when **Pinch to select in the headset** is off. Enable that switch for normal use.
+1. Hold the phone sideways, charging port on the right. Uncover the rear lenses. Keep the top of your wrist and all five fingers visible in even light.
+2. Choose **Check hands** or **Hands off**. Turn on **Pinch to select in the headset**, **Point with your index finger** and **Virtual hands in VR**. Start with two-hand resize and dwell selection off.
+3. Choose **Test with rear camera**. Allow Camera if asked. Show an open palm for about half a second. Then hold a thumb-to-index pinch until calibration is saved. Separate the fingers fully, pinch once more, release, then hold a fist. When you see **Ready**, tap once to exit. You can tap to leave early.
+4. The small readout reports draw callbacks per second and completed camera scans per second. It does not measure the actual display refresh rate or motion latency. No images are saved by the hand test. The calibration is local to this iPhone.
+5. Choose **Apps** or **Enter orbit**. Stay seated. Check both eyes before mounting. Remove the viewer to stand, handle the phone or respond to an unexpected prompt. Stop if you see double or feel uncomfortable. The Room camera has delay and limited depth. A session ends on interruption, high heat or after 20 minutes.
 
-The optical profile and saved alignment from 0.2 and 0.3 are unchanged. Use **Apps → More → Reset** for a misplaced panel. This resets panel positions, sizes and the sunset blend without changing lens alignment. The separate **Restore defaults** in Headset resets all lens settings.
+## Hands and windows
 
-### How to use the launcher
+- Hold a still open palm to bring the launcher to you. Hold a fist to hide controls. Point, wait for the mint highlight, pinch your thumb and index finger, then release. The first selection needs an open hand. If tracking disappears, reopen your fingers before pinching again.
+- Room uses the live rear camera with fingertip markers. In virtual scenes, the app draws shaded fingers from the estimated joint positions. They approximate the hand. The camera cannot see through the viewer or reliably infer finger depth, hidden joints or the back of the wrist.
+- Hold a pinch on a movie, clock, note or photo to move it. Release to place. Double pinch to center and repeat to restore. Turn on two-hand resizing after the single-hand gestures work. Pinch with both hands and change their separation. L1 and R1 also resize.
+- Turn off **Point with your index finger** for head aiming with pinch confirmation. For hands-free dwell, enable the 1.5-second selection option. The left stick takes priority briefly after movement. For very shaky hands start with head aiming. Reset pinch calibration only if needed.
+- Double-tap to recenter. Hold the phone screen to leave. **Apps → More → Reset** restores window layout. **Headset → Restore defaults** also resets lens settings. Keep your current lens settings. Use **Headset → Check alignment** for a stationary visual check.
+- Aim and pinch outside controls to toggle the dock. In a movie open **Layout → Apps**. **Apps → More** offers Library, Web, Hands, Clock, Note, Space, Center, Reset and Exit. The arrangement is saved relative to your session’s initial direction. There is no persistent room map.
 
-- Tap **Apps** before mounting or select **Apps** in the lounge. During a movie, use **Layout → Apps**. In a camera session, hold a steady open palm for just over half a second. Make a fist for about half a second to dismiss controls. Open the hand again to show the launcher.
-- Point the index finger, wait for the highlight, then pinch thumb to index and open again. Disable **Point with your index finger** in Check hands if you prefer head aiming. Hand overlays can be hidden. The DualShock 4 left stick takes priority for two seconds after movement.
-- Hold a pinch on a movie, clock, note or photo to move it and release to place it. Double-pinch the panel to bring it to the center. Repeat on that panel to restore it. Enable **Resize with two pinches** in Check hands to change size with both hands. Keep both hands fully visible. Try the controller shoulder buttons as a fallback.
-- Use **More** for the clock, note visibility, reset, recenter, library, web and hand settings. Windows use gravity-aligned tracking with the camera and orientation alone without it. The layout is saved when you exit, relative to the direction you start in. Different layouts are saved for an empty lounge and for movies or PC sessions. No persistent room map is stored.
+## YouTube, anime and websites
 
-| Apps | What to do |
-|---|---|
-| Cinema | Select Room, Orbit, Void or Sunset. Less and More blend sunset into the scene in 20% steps. Room requires a camera session. Dim toggles automatic dimming and edge lighting for a playing movie or PC screen. Focus brings the primary panel forward and hides controls. |
-| Photos | In Library choose 1–8 images for the photo tray. Enter orbit to open it. Select Previous, Next or Expand. Expand wraps a panorama into a curved view. Done keeps the image, Hide removes the panel. Images are downsampled and stay in memory for this app session. |
-| Keys | Type a local note with the on-screen keyboard. Use 123 for numbers and punctuation. Done places the note in the lounge. Notes are capped at 180 characters. |
-| Draw | Hold a pinch while moving your index finger. Controller Cross toggles drawing. Color, Undo and Clear affect only this session. Marks stay on a plane in the lounge. The canvas holds up to 64 strokes of 480 samples. |
-| Objects | Drag to rotate the 3D cube or planet. Switch shape, spin and resize with the buttons. Controller Cross on the object rotates in steps. |
-| Play | Point at stars to pop them or switch to Pinch Rush and pinch on the light. Both rounds last 30 seconds. Tap or Cross also scores while aiming. |
-| PC | Mirror an ordinary Windows app, video or call to a floating screen. Start the app and control the call or game on Windows. Video calls use the PC camera and microphone. |
-| YouTube / Anime | Open YouTube or Crunchyroll in handheld web mode. For a movable screen use the PC where supported. YouTube also has an experimental fixed preview. |
+Choose **YouTube** or **Crunchyroll** directly on the home screen. In the launcher, use **YouTube**, **Anime** or **More → Web**. These routes open a live website in two aligned views. You can browse without a PC. The home screen’s **Web** tile remains the handheld browser and includes **Pin still** for static snapshots.
 
-### YouTube headset preview
+- Point and pinch a page item, then release. Hold a pinch and move up or down to scroll. You can also use the two arrow buttons at the bottom. On a paired controller use the left stick and Cross, with D-pad up/down for scrolling.
+- **Find** brings up a virtual keyboard. Type a search or an HTTPS address, then select **Go**. **Tab** switches between two pages. **Back** goes back and **Home** returns to the starting site. **−** and **+** adjust the scale.
+- **Play** asks an available inline video to play or pause. Try the site's player controls if needed. Check for matching moving pictures in both eyes outside the headset. Return with **Apps**, palm or Circle. Leaving the browser closes the session tabs.
+- The browser is a fixed rectangular view at your existing lens centers. The lounge’s curved lens correction, virtual hand model and freely placed panels do not apply there. It shows a pointer. Some page controls require a physical tap, and websites can restrict playback, login, embedded frames or protected video. Use the phone outside the headset for forms and sign-in. Use the PC desktop for a movable website window where supported.
+- The offline test verifies a real page click and both displayed views. It cannot verify live YouTube or Crunchyroll playback.
 
-Choose **YouTube**, open a video or paste a YouTube HTTPS link into the address field, then select **Headset → Preview**. Tap Play on the left before mounting. One official embedded player is placed at both calibrated centers by the iOS compositor. The preview uses a fixed rectangular viewport without Metal lens correction, camera, gestures or head tracking. It cannot start if your current aperture is too small for a full embedded player. Some iOS video layers may show up only on one side or some videos may refuse playback. Check both views while handheld. If they differ, do not use the preview. Tap **Exit preview** and use regular web playback instead. Playback restarts when switching players.
+## Scenes, movies and games
 
-The iPhone does not provide Vision Pro eye tracking, an external eye display, system app windows, native FaceTime inside the lounge or an Apple Persona. Seated use only. Camera delays, tracking loss and restricted playback are possible. The Xbox-style button labels in the underlying game controller framework are mapped to DualShock controls here.
+**Apps → Cinema** offers Room, Orbit, Void, Sunset, Lake, Moon, Forest and Theater. Select a virtual scene, then use Less or More in 25% steps to blend it with your camera. Room and mixing require a camera session. Dim darkens the environment while a movie or PC stream is active. Focus centers the main panel. The new landscapes are stylized procedural scenes.
 
-## Version 0.2 alignment
+**Library** opens local files. Use Flat for an ordinary video and choose the matching side-by-side, over/under, 180° or 360° format for other recordings. Load a UTF-8 SRT after loading a movie. Resume uses the filename. Choose up to eight photos, then **Apps → Photos**. Previous and Next step through the tray. Expand wraps a panorama, Done keeps it visible and Hide removes it.
 
-The [IRUSU Monster guide](https://www.irusu.co.in/how-to-use-irusu-monster-vr-headset-with-mobile-phone/) links a Monster-PlayVR Ultra Cardboard profile. It specifies 68 mm between lens centers, 45 mm screen-to-lens distance, 45 mm from the bottom tray, and radial coefficients 0.34 and 0.55. Cozzy uses those values with [iPhone 17 Pro Max display geometry](https://support.apple.com/en-us/125091). It assumes the bare 78 mm phone sits on the lower support. If your holder centers the phone instead, choose **Centered**. This is a starting profile, not an individual eye measurement.
+**Keys** edits a short local note. **Draw** uses a held pinch, or Cross to start and stop. Color, Undo and Clear affect this session. **Objects** lets you drag a cube or planet to rotate it. Shape swaps objects and Spin animates them.
 
-Set **Lens centers** to the physical center-to-center spacing of the lenses after adjusting them. The two targets use a gold center dot inside a mint circle. **Fine alignment** lets you move each side independently in millimeters. **Reset IRUSU alignment** restores the starting profile. Do not force your eyes to combine the views. Remove the headset immediately if you notice strain, blur, or double vision.
+**Play** starts Star Pop. Point at the rising stars. Switch starts Pinch Rush. **Night** starts Night Watch. Sweep your light over the forest and pinch the glowing-eyed shadow before it moves on. Cross also scores. These are short original mini-games. External games stay in their own apps.
 
-**Match left and right panels** is on by default. It removes artificial panel depth and keeps both recorded eye images in stereo videos. **Lightweight rendering** reduces GPU resolution and camera analysis frequency. **Fixed screen** disables head following for virtual scenes and needs a controller to point at the dock. The grid, settings and basic controls are usable without the headset. The first 0.2 launch replaces earlier percentage-based optics. Notes and media progress are separate.
+## DualShock 4
 
-## Controls
+For iPhone controls, pair with the phone. The left stick aims. Cross selects, Circle dismisses, Triangle recenters, Square toggles local playback, L1/R1 resize, D-pad up opens Apps, and Options exits. While browsing, D-pad up/down scroll. Pair the controller directly with Windows instead for PC games. A DualShock cannot provide two independently tracked motion controllers.
 
-| Action | Headset | DualShock 4 |
-|---|---|---|
-| Aim | Point the index finger or use head aiming | Left stick |
-| Select | Pinch thumb and index, then open them, or tap | Cross |
-| Toggle dock | Tap or pinch outside a button | Circle |
-| Recenter | Double-tap | Triangle |
-| Play or pause | Cinema dock | Square |
-| Scale | Layout → Bigger or Smaller | L1 or R1 |
-| Leave | Hold anywhere on screen | Options |
+## Windows desktop
 
-A green reticle indicates recent hand visibility. D-pad up opens Apps. D-pad left and right adjust the sunset mix outside the launcher. To use optional two-hand resizing, pinch both hands in the camera view and change their separation. Aim away from the dock before starting. If you prefer a camera-free session, disable hand control and mapping, select Orbit or Void, and use the controller, dwell selection or touch.
+Use the extracted PC zip on a trusted home network. Close private windows and hide notifications. The first monitor is shared, including anything newly opened. Turn off notifications and use a non-administrator account. One phone can connect per session. The PC script does not enable automatic startup or change firewall rules.
 
-Select **Layout → Move**, aim and select again to place. Move affects the clock when it is visible and the screen otherwise. Turn off the clock to move the movie. Double-tap to recenter the current arrangement. The app returns to setup on backgrounding, a session interruption, serious thermal pressure or after 20 minutes.
+1. Run `./PC/Start.ps1` in PowerShell. A private Python environment uses the pinned dependencies. Pick your PC’s private address on the same Wi-Fi as the phone.
+2. At the first prompt press Enter for view only, or type `CONTROL` to allow mouse and limited keyboard input. Type `SHARE` when ready. Type `AUDIO` for Windows playback sound including notifications, or press Enter for silence.
+3. Copy the entire private pairing line to your own phone. Keep it private. Minimize the console. Choose **PC screen → Connect to PC**. Local network access is needed. Restart the companion for a fresh pairing line after disconnects.
+4. With input enabled, select **Control** on the iPhone dock. Point and pinch to click. Hold and swipe vertically to scroll. **Up** and **Down** also scroll. **Right** changes the next click. **Drag** toggles drag mode. Hold a pinch to move an item, release to drop it, then turn Drag off. **Type** opens a basic on-screen keyboard. **Arrange** returns to moving the floating window. Text entry supports lowercase letters, digits, selected punctuation, Space, Tab, Enter and Erase. Keep credentials, administrator dialogs and game controls on the PC.
+5. Stop with Ctrl+C at the PC or leave the lounge. The PC stops after one session or an hour. The normal desktop targets up to 720p at 30 frames per second. Actual rate depends on capture, encoding and Wi-Fi. Audio uses the Windows playback device and can lag.
 
-## Cinema and Web
+## Experimental SteamVR display
 
-- Choose a local MP4 or MOV in Files, then optionally load a UTF-8 SRT with the library picker. For the first test use an ordinary landscape H.264 clip with AAC audio. Resume positions use filenames, so uniquely named videos work best. Playback support depends on the iOS decoder. Download remote files in Files first.
-- Formats include flat, side-by-side, over-under and monoscopic equirectangular 180° and 360°. These are separate source layouts. Choose the matching one in Library. Reduce screen size for a tall image.
-- **Library** also has an optional short local note. Clear its text to remove it. In the headset, look to the left to see it.
-- **Web** is a handheld HTTPS browser. **Pin still** displays a snapshot of the current viewport. A snapshot is static. It cannot turn protected web video into a spatial movie. No Crunchyroll or DRM playback guarantee.
-- Camera frames and hand detection stay on the iPhone. Browsing contacts the sites you choose. The optional Windows viewer connects only to a paired LAN endpoint. No analytics service.
+The optional 64-bit driver is included in the PC distribution. It was compiled and tested with simulated pose and stereo data. Live SteamVR detection, graphics adapter compatibility and game latency require a real game test. It uses the SteamVR virtual display and D3D11 shared texture interfaces. It cannot provide tracked hand controllers. Only try a seated title with gamepad support. Do not rely on it for standing or room-scale motion.
 
-## Optional Windows screen viewer
+1. Leave the extracted package in a stable folder. Close SteamVR. From that folder run `./PC/SteamVR/Driver.ps1 -Action Check`. For a custom SteamVR location, add `-Runtime "D:\path\to\SteamVR"`. Check only inspects the existing runtime.
+2. Registration is optional. `./PC/SteamVR/Driver.ps1 -Action Add` registers only the extracted driver folder. No registration is done by Start.ps1. To undo it, close SteamVR and run `./PC/SteamVR/Driver.ps1 -Action Remove` before moving the files.
+3. Open Start.ps1 and choose `VR` at the first prompt. Confirm SHARE and choose audio. In Cozzy AR enable Split view, turn off Fixed screen, and connect via PC screen. The VR mode sends the phone pose and receives a stereo game image. It does not share the ordinary desktop. Start SteamVR after the phone connects. Check both eyes and head response before wearing the headset. If the waiting screen persists or the image lags, stop and close SteamVR. Leave the phone session and unregister the optional driver if necessary.
+4. This initial bridge uses a 1440 × 720 side-by-side JPEG stream and a local Windows shared buffer. The client applies the saved optics once. There is no motion prediction or asynchronous reprojection. Rates and latency are unverified. The production DLL and companion should be used only on a trusted Windows account.
 
-Use a trusted home network. The helper sends a live flat picture of the entire first monitor, including notifications. Close private content and enable Do Not Disturb first. Keep game input and any call microphone on the PC. Optional sound streams Windows playback only and can include private audio and notifications. Use headphones to avoid feedback. The viewer has no remote input and does not provide SteamVR or tracked controllers.
+## Engineering checks
 
-1. In Windows PowerShell, run `./PC/Start.ps1` from this project. It prepares a local Python environment and installs the pinned libraries. If PowerShell does not allow scripts, use the Python commands below instead.
-2. Check the selected private IP belongs to the PC on your home network, then type SHARE only when ready. Do not forward ports or share the pairing line. The session uses a new certificate and pairing secret each time.
-3. At the Windows sound prompt, press Enter for silent video or type AUDIO to include all output audio. Copy the complete one-session pairing line to your own iPhone privately. In **PC screen** paste it and select **View desktop**. Allow local network access if you choose to stream. The stream needs connectivity to port 8765 on your private network. Avoid public Wi-Fi.
-4. Minimize the pairing window. Leave the headset session or press Ctrl+C in the companion to stop. A restart creates a new pairing line. The server stops after one client or one hour. The target is up to 720p at 24 fps, with actual performance dependent on network and CPU.
+On Windows, `python PC/companion.py --self-test` with the pinned dependencies accepts only loopback traffic and simulates clicks, audio and stereo frames. It does not capture a desktop or send real keystrokes. Rebuild the driver with `PC/SteamVR/Build.ps1` and Zig 0.14.1. The script checks the SHA-256 of the pinned OpenVR header. Use the optional -TestDriver switch to test the provider, stale pose handling, binocular viewports and synthetic D3D11 texture transfer with Python and Pillow installed. See PC/SteamVR/LICENSE-OpenVR.txt for Valve’s license. The source zip omits built DLLs.
 
-```powershell
-python -m venv PC/.venv
-PC/.venv/Scripts/python.exe -m pip install -r PC/requirements.txt
-PC/.venv/Scripts/python.exe PC/companion.py --self-test
-PC/.venv/Scripts/python.exe PC/companion.py --bind YOUR_PC_PRIVATE_IPV4
-```
+On macOS run `bash Tools/build.sh` for Swift logic, shader compilation where available, and device packaging. Use `bash Tools/simulator.sh` for the controls and binocular screenshots. The Xcode project is regenerated with `python3 Tools/project.py`. The workflow runs only on manual dispatch. Preserve a free allowance before requesting new runs.
 
-Windows playback uses WASAPI loopback at 44.1 or 48 kHz. If unavailable the companion continues with video only. Sound can lag on a busy network. The self-test sends synthetic stereo PCM and an image over TLS loopback and checks rejection of a wrong pairing secret. It never captures the desktop.
-
-## Building
-
-Open CozzyAR.xcodeproj in Xcode with an iOS 17+ SDK. Choose your personal team to run on a phone. The app uses Apple frameworks and includes its Metal source as a resource. If source files change, regenerate the project with `python3 Tools/project.py`.
-
-On macOS run `bash Tools/build.sh` to test the Swift logic and package build/CozzyAR.ipa. Run `bash Tools/simulator.sh` for the landscape and stereo smoke checks. The GitHub workflow is manual only. It uses one standard macOS runner with a sixteen-minute timeout. Verify your remaining included GitHub usage and make sure paid overage is disabled before rerunning. Build artifacts expire after one day.
-
-See [third-party notices](THIRD_PARTY_NOTICES.md) for SK-Vision attribution.
-
-## Scope
-
-The lounge is an original equirectangular environment. Repositioning uses the head-directed reticle. Camera sessions use position and orientation tracking where available. Room uses a single camera with optional ARKit mesh and depth collection, without a reconstructed stereoscopic view or persistent room map. A phone headset lacks dedicated tracked controllers and eye cameras. The simulator cannot establish real optical alignment, hand accuracy, camera latency, thermal behavior, PC game performance, or signing compatibility.
-
+The simulator cannot establish real hand quality, eye comfort, device temperature, game performance or live site compatibility. Lens calibration is stored separately from pinch calibration. See THIRD_PARTY_NOTICES.md for attribution.

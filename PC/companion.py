@@ -1,4 +1,4 @@
-"""Foreground, view-only, one-client desktop preview for Cozzy AR."""
+"""Foreground, one-client desktop or SteamVR session for Cozzy AR."""
 import queue, struct
 import argparse, datetime as dt, io, ipaddress, secrets, ssl, tempfile, threading, time
 from pathlib import Path
@@ -29,8 +29,8 @@ def context(host):
         tls.load_cert_chain(path)
     return tls, cert.fingerprint(hashes.SHA256()).hex(), pem
 
-def jpg(image):
-    image.thumbnail((1280,720),Image.Resampling.BILINEAR)
+def jpg(image,stereo=False):
+    if not stereo: image.thumbnail((1280,720),Image.Resampling.BILINEAR)
     out = io.BytesIO()
     image.save(out,"JPEG",quality=76)
     return out.getvalue()
@@ -78,7 +78,7 @@ def share_sound(ws, ended):
         print(f"Windows audio unavailable ({exc}). Video will continue.")
 
 
-def receiver(token, stop, test=False, sound=False):
+def receiver(token, stop, test=False, sound=False, mode="", mock=None):
     busy = threading.Lock()
     def stream(ws):
         try:
@@ -86,12 +86,20 @@ def receiver(token, stop, test=False, sound=False):
             if not isinstance(text,str) or not secrets.compare_digest(text.encode(),token.encode()):
                 ws.close(1008,"Pairing failed")
                 return
-            if not busy.acquire(blocking=False):
+            if stop.is_set() or not busy.acquire(blocking=False):
                 ws.close(1008,"Already paired")
                 return
             ended = threading.Event()
-            thread = None
+            thread = inputs = None
             try:
+                if mode in ("CONTROL","VR"): ws.send(mode+"5")
+                if mock is not None:
+                    from controls import Controls
+                    ctl=Controls(mock)
+                    try:
+                        for i in range(4): ctl.handle(ws.recv(timeout=3))
+                    finally: ctl.release()
+                    return
                 if test:
                     ws.send(audio_frame(struct.pack("<hh",-1234,1234)*960,48000,2))
                     ws.send(jpg(Image.new("RGB",(1920,1080),"navy")))
@@ -99,20 +107,30 @@ def receiver(token, stop, test=False, sound=False):
                 if sound:
                     thread = threading.Thread(target=share_sound,args=(ws,ended),daemon=True)
                     thread.start()
+                if mode=="VR":
+                    import stereo
+                    stereo.run_vr(ws,ended,stop,jpg)
+                    return
                 import mss
                 print("Sharing monitor 1. Press Ctrl+C here to stop.")
                 with mss.mss() as screen:
-                    while not stop.is_set():
+                    if mode=="CONTROL":
+                        from controls import Controls, WindowsInput
+                        ctl=Controls(WindowsInput(screen.monitors[1]))
+                        inputs=threading.Thread(target=ctl.pump,args=(ws,ended,stop),daemon=True)
+                        inputs.start()
+                    while not stop.is_set() and not ended.is_set():
                         t = time.monotonic()
                         frame = screen.grab(screen.monitors[1])
                         image = Image.frombytes("RGB",frame.size,frame.bgra,"raw","BGRX")
                         ws.send(jpg(image))
-                        stop.wait(max(0,1/24-(time.monotonic()-t)))
+                        stop.wait(max(0,1/30-(time.monotonic()-t)))
             finally:
                 ended.set()
                 if thread: thread.join(1)
-                busy.release()
+                if inputs: inputs.join(1)
                 if not test: stop.set()
+                busy.release()
         except (TimeoutError,ConnectionClosed):
             return
     return stream
@@ -141,6 +159,64 @@ def selftest():
                     assert Image.open(io.BytesIO(ws.recv(timeout=3))).size==(1280,720)
         server.shutdown()
         t.join(2)
+    import controls,stereo
+    controls.test()
+    stereo.test()
+    events=[]
+    class Stub:
+        def key(self,k): events.append(k)
+        def mouse(self,f): events.append(f)
+        def move(self,x,y): events.append((x,y))
+    with serve(receiver(token,threading.Event(),True,mode="CONTROL",mock=Stub()),host,0,ssl=tls,compression=None) as server:
+        t=threading.Thread(target=server.serve_forever,daemon=True)
+        t.start()
+        with connect("wss://127.0.0.1:"+str(server.socket.getsockname()[1]),ssl=client,proxy=None) as ws:
+            ws.send(token)
+            assert ws.recv(timeout=3)=="CONTROL5"
+            for text in ("key:q","hold:1:2","move:3:4","key:z"): ws.send(text)
+            try: ws.recv(timeout=3)
+            except ConnectionClosed: pass
+            assert events==["q",(1,2),2,(3,4),4],events
+        server.shutdown()
+        t.join(2)
+    print("PASS paired input loopback and disconnect release")
+    import sys
+    if sys.platform=="win32":
+        import mmap
+        # Isolate this synthetic stream from the actual driver's mapping.
+        name=stereo.NAME
+        stereo.NAME=name+"Test"+secrets.token_hex(6)
+        try:
+            finished=threading.Event()
+            with serve(receiver(token,finished,mode="VR"),host,0,ssl=tls,compression=None) as server:
+                t=threading.Thread(target=server.serve_forever,daemon=True)
+                t.start()
+                with connect("wss://127.0.0.1:"+str(server.socket.getsockname()[1]),ssl=client,proxy=None) as ws:
+                    ws.send(token)
+                    assert ws.recv(timeout=3)=="VR5"
+                    ws.send("pose:1,0,0,0,0.02,0,0")
+                    with mmap.mmap(-1,stereo.LENGTH,tagname=stereo.NAME) as mapping:
+                        for _ in range(100):
+                            if mapping[:4]==b"CA05": break
+                            time.sleep(0.005)
+                        assert mapping[:4]==b"CA05"
+                        assert abs(struct.unpack_from("<f",mapping,28)[0]-0.02)<0.0001
+                        pair=Image.new("RGB",(1440,720),"red")
+                        pair.paste("blue",(720,0,1440,720))
+                        mapping[68]=1
+                        mapping[128:]=pair.tobytes("raw","BGRX")
+                        struct.pack_into("<I",mapping,64,2)
+                        for _ in range(3):
+                            eyes=Image.open(io.BytesIO(ws.recv(timeout=2))).convert("RGB")
+                            if eyes.getpixel((360,360))[0]>220 and eyes.getpixel((1080,360))[2]>220: break
+                        else: raise AssertionError("No binocular frame")
+                        assert eyes.size==(1440,720)
+                assert finished.wait(2)
+                server.shutdown()
+                t.join(2)
+        finally:
+            stereo.NAME=name
+        print("PASS VR pose to Windows, stereo JPEG return and disconnect over TLS")
     print("PASS TLS loopback, invalid pairing rejected, PCM stereo, mono and surround conversion, synthetic 720p frame decoded")
 
 def main():
@@ -154,13 +230,20 @@ def main():
     ip = ipaddress.IPv4Address(args.bind)
     if not any(ip in ipaddress.ip_network(net) for net in ("192.168.0.0/16","10.0.0.0/8","172.16.0.0/12")):
         parser.error("Private LAN addresses only")
-    print("This shares the entire first monitor, including notifications. Close sensitive windows.")
+    print("Only use a private network and a trusted phone. Never share the pairing line.")
+    print("Enter for VIEW ONLY. CONTROL permits the paired phone to click, drag and type on this PC.")
+    print("VR sends the optional SteamVR display only and receives head pose. Close SteamVR before starting.")
+    mode=input("Enter, CONTROL or VR: ").strip()
+    if mode not in ("","CONTROL","VR"): return
+    if mode=="VR":
+        print("This streams SteamVR output. Start SteamVR after your phone connects.")
+    else: print("This shares the entire first monitor, including notifications. Close sensitive windows.")
     if input("Type SHARE to allow one session: ").strip()!="SHARE": return
     sound = input("Include all Windows output audio and notifications? Type AUDIO or press Enter for silent video: ").strip()=="AUDIO"
     token = secrets.token_urlsafe(24)
     tls,pin,_ = context(str(ip))
     stop = threading.Event()
-    with serve(receiver(token,stop,sound=sound),str(ip),8765,ssl=tls,max_size=256,compression=None,close_timeout=2,
+    with serve(receiver(token,stop,sound=sound,mode=mode),str(ip),8765,ssl=tls,max_size=256,compression=None,close_timeout=2,
                open_timeout=6,origins=[None]) as server:
         print("Private pairing line for your iPhone only. Keep it secret and minimize this window.")
         print(f"{ip}|{pin}|{token}")
