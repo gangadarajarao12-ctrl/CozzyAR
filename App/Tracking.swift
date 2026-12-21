@@ -55,7 +55,7 @@ final class Tracking: NSObject, ARSessionDelegate {
     func drawStep(_ now:Double,_ dt:Float) {
         primary.tick(now,dt)
         secondary.tick(now,dt)
-        if now-hand.lastGood > gestureTimeout && (hand.closed || hand.closing) {
+        if now-hand.lastGood >= gestureTimeout && (hand.closed || hand.closing) {
             cancelInput?()
             hand.release()
             closing = false

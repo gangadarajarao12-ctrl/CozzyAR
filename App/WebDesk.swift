@@ -210,59 +210,71 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         label()
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--webtest") {
-            guard tab == 0, let studio else { return }
-            func key(_ text:String) {
-                let choices = keyboard.isHidden ? buttons : buttons+letters
-                tapped(choices.first { $0.currentTitle == text }!)
-            }
-            key("Find"); key("a"); key("b"); key("Erase")
-            precondition(typed == "a")
-            key("Back")
-            precondition(keyboard.isHidden)
-            key("Tab"); precondition(tab == 1); key("Tab")
-            key("Phone"); precondition(phone); key("VR")
-            precondition(!phone && page === webView)
-            self.webView(webView,didFailProvisionalNavigation:nil,withError:URLError(.notConnectedToInternet))
-            precondition(address.text?.contains("Load failed") == true)
-            // Drive the actual grip recognizer with open, close, close and release.
-            let t = CACurrentMediaTime()
-            studio.ui.controllerUntil = t+0.5
-            func feed(_ gap:Float, _ seconds:Double) {
-                var joints = [Point2?](repeating:nil,count:21)
-                joints[0] = Point2(0,-0.16)
-                joints[5] = .zero
-                joints[8] = .zero
-                let sample = HandSample(joints:joints,gap:gap)
-                studio.tracking.observe([sample],pair:nil,at:t+seconds)
-                update(studio,now:t+seconds)
-            }
-            // A drag must scroll without also activating the button on release.
-            feed(1,-0.24); feed(0.1,-0.21); feed(0.1,-0.18)
-            studio.pointer.y = 0.08
-            feed(0.1,-0.15)
-            let scrolled = page.scrollView.contentOffset.y > 20
-            feed(1,-0.12)
-            page.scrollView.contentOffset = .zero
-            studio.pointer = .zero
-            feed(1,-0.10); feed(0.1,-0.07); feed(0.1,-0.04)
-            precondition(down != nil)
-            feed(1,-0.01)
-            webView.evaluateJavaScript("window.count") { [weak self] value,_ in
-                guard let self, value as? Int == 1 else { return }
-                let docs = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
-                let check = docs.appendingPathComponent("web-check")
-                let result = "PASS interactive web, single pinch click, Find, Back, tabs, Phone, error feedback | scroll "+String(scrolled)
-                try? result.write(to:check,atomically:true,encoding:.utf8)
-                self.toggleVideo { play in
-                    self.toggleVideo { pause in
-                        let report = result+" | Local media: "+play+" / "+pause
-                        try? report.write(to:check,atomically:true,encoding:.utf8)
-                    }
-                }
+            guard tab == 0 else { return }
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.5) { [weak self] in
+                self?.testBrowser(webView)
             }
         }
         #endif
     }
+    #if targetEnvironment(simulator)
+    private var destination:URL?
+    private func testBrowser(_ webView:WKWebView) {
+        guard tab == 0, let studio else { return }
+        func key(_ text:String) {
+            let choices = keyboard.isHidden ? buttons : buttons+letters
+            tapped(choices.first { $0.currentTitle == text }!)
+        }
+        key("Find"); key("a"); key("b"); key("Erase")
+        precondition(typed == "a")
+        key("Go")
+        precondition(destination?.host == "m.youtube.com" && destination?.query == "search_query=a")
+        key("Find")
+        key("Back")
+        precondition(keyboard.isHidden)
+        key("Tab"); precondition(tab == 1); key("Tab")
+        key("Phone"); precondition(phone); key("VR")
+        precondition(!phone && page === webView)
+        self.webView(webView,didFailProvisionalNavigation:nil,withError:URLError(.notConnectedToInternet))
+        precondition(address.text?.contains("Load failed") == true)
+        // Drive the actual grip recognizer with open, close, close and release.
+        let t = CACurrentMediaTime()
+        studio.ui.controllerUntil = t+0.5
+        func feed(_ gap:Float, _ seconds:Double) {
+            var joints = [Point2?](repeating:nil,count:21)
+            joints[0] = Point2(0,-0.16)
+            joints[5] = .zero
+            joints[8] = .zero
+            let sample = HandSample(joints:joints,gap:gap)
+            studio.tracking.observe([sample],pair:nil,at:t+seconds)
+            update(studio,now:t+seconds)
+        }
+        // A drag must scroll without also activating the button on release.
+        feed(1,-0.24); feed(0.1,-0.21); feed(0.1,-0.18)
+        studio.pointer.y = 0.08
+        feed(0.1,-0.15)
+        let scrolled = page.scrollView.contentOffset.y > 20
+        feed(1,-0.12)
+        page.scrollView.contentOffset = .zero
+        studio.pointer = .zero
+        feed(1,-0.10); feed(0.1,-0.07); feed(0.1,-0.04)
+        precondition(down != nil)
+        feed(1,-0.01)
+        webView.evaluateJavaScript("window.count") { [weak self] value,_ in
+            guard let self, value as? Int == 1 else { return }
+            let docs = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+            let check = docs.appendingPathComponent("web-check")
+            let result = "PASS interactive web, single pinch click, Find, Go URL, Back, tabs, Phone, error feedback | scroll "+String(scrolled)
+            try? result.write(to:check,atomically:true,encoding:.utf8)
+            self.toggleVideo { play in
+                self.toggleVideo { pause in
+                    let report = result+" | Local media: "+play+" / "+pause
+                    try? report.write(to:check,atomically:true,encoding:.utf8)
+                }
+            }
+        }
+    }
+    #endif
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
         let url = action.request.url
         if action.targetFrame?.isMainFrame != false, url?.scheme != "https", url?.absoluteString != "about:blank" {
@@ -326,6 +338,9 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         case "Go":
             guard let url = searchDestination(typed,site:start.rawValue) else { message("Enter search words or HTTPS"); return }
             keyboard.isHidden = true
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--webtest") { destination = url; return }
+            #endif
             page.load(URLRequest(url:url))
         default:
             if key == "Erase" { if !typed.isEmpty { typed.removeLast() } }

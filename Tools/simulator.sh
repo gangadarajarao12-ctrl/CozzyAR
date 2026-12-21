@@ -20,7 +20,7 @@ grep -q verified "$container"/Documents/render-state
 cp Tests/stereo.* "$container"/Documents/
 for mode in apps movie grid offsets keys solids play photo ink theater skeleton night webtest; do
     xcrun simctl launch --terminate-running-process "$udid" app.cozzyar.personal --preview "--$mode"
-    sleep 9
+    if [[ "$mode" == webtest ]]; then sleep 14; else sleep 9; fi
     xcrun simctl io "$udid" screenshot "build/$mode.png"
     if [[ "$mode" == webtest ]]; then cat "$container"/Documents/web-check; echo; grep -q "PASS interactive web" "$container"/Documents/web-check; fi
     if [[ "$mode" == apps ]]; then cat "$container"/Documents/workspace-result; fi

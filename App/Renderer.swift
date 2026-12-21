@@ -157,13 +157,15 @@ final class Renderer {
                 try? message.write(to:url,atomically:true,encoding:.utf8)
             }
         }
-        #endif
+        #else
+        // The simulator SDK has no presentation timestamp callback.
         if let callback = presented {
             drawable.addPresentedHandler { shown in
                 let time = shown.presentedTime
                 DispatchQueue.main.async { callback(time) }
             }
         }
+        #endif
         buffer.present(drawable)
         buffer.addCompletedHandler { [slots,hold] _ in
             withExtendedLifetime(hold) { _ = slots.signal() }

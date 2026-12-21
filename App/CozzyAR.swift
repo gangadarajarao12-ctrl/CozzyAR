@@ -45,7 +45,7 @@ struct CozzyARApp: App {
                             studio.load(docs.appendingPathComponent("stereo.srt"))
                             studio.format = .side
                         }
-                        if args.contains("--webtest") { studio.webLaunch = .browser }
+                        if args.contains("--webtest") { studio.webLaunch = .youtube }
                         if args.contains("--site-probe") {
                             let docs = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
                             for host in ["m.youtube.com","www.crunchyroll.com"] {
@@ -264,7 +264,7 @@ struct Launch:View {
             Button("Cancel",role:.cancel) { studio.webLaunch = nil; wantsTest = false; wantsStream = false; wantsHands = false; wantsApps = false }
             Button("Continue") { accepted = true; proceed() }
         } message: {
-            Text("Use a clear seated space. Camera views may lag and lack depth. For web, check both pictures match before mounting. Exit on discomfort or a blank eye. Hold the screen or press Options to exit. Double-tap to recenter.")
+            Text("Use a clear seated space. Camera views may lag and lack depth. For web, check both pictures match before mounting. Exit on discomfort or a blank eye. Hold outside web content or press Options to exit. Double-tap to recenter.")
         }
     }
     func proceed() {

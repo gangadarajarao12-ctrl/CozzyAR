@@ -360,3 +360,27 @@ precondition(searchDestination("https://youtu.be/Btf4mN37OsU",site:"youtube")?.h
 precondition(!validAim(fingers:true,controller:false,age:gestureTimeout,fist:false))
 precondition(validAim(fingers:true,controller:false,age:0.13,fist:false))
 print("PASS v0.6 interruption recovery, hand ownership, timings, resume, scenes, YouTube, aim")
+
+// Compare display-rate interpolation against the same 20 Hz observations.
+for hz in [60,120] {
+    var model = HandMotion()
+    var point = openHand
+    var previousX:Float = -1
+    for frame in 0..<(hz/2) {
+        let now = 10+Double(frame)/Double(hz)
+        if frame % (hz/20) == 0 {
+            point.joints[8] = Point2(Float(frame)/Float(hz)*0.5,0)
+            model.ingest(point,at:now)
+        }
+        model.tick(now,1/Float(hz))
+        let x = model.rendered[8]!.x
+        precondition(x >= previousX && x <= 0.226)
+        previousX = x
+    }
+    precondition(previousX > 0.20 && model.alpha == 1)
+    model.tick(10.64,1/Float(hz))
+    let fading = model.alpha
+    model.tick(10.75,1/Float(hz))
+    precondition(fading > 0 && fading < 1 && model.alpha == 0)
+}
+print("PASS continuous synthetic finger movement and fade at 60 and 120 display steps per second")

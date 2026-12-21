@@ -21,7 +21,7 @@ struct Grip {
         closing = false
     }
     mutating func sample(_ gap:Float?, at t:Double) -> Bool {
-        if t-previous > gestureTimeout { release(requireOpen:true) }
+        if t-previous >= gestureTimeout { release(requireOpen:true) }
         guard let gap, gap.isFinite, gap >= 0, t > previous else { return false }
         previous = t
         if gap > threshold+0.17 { release(requireOpen:false); return false }
