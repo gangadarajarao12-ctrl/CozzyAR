@@ -31,3 +31,10 @@ xcrun simctl io "$udid" screenshot build/hands.png
 xcrun simctl launch --terminate-running-process "$udid" app.cozzyar.personal --paired
 sleep 12
 xcrun simctl io "$udid" screenshot build/paired.png
+xcrun simctl launch --terminate-running-process "$udid" app.cozzyar.personal --preview --site-probe
+sleep 16
+for site in m.youtube.com www.crunchyroll.com; do
+    echo "Site probe (ready, text, links, YouTube root)"
+    cat "$container/Documents/$site" || echo "Unavailable"
+    echo
+done

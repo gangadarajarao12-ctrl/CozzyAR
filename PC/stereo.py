@@ -15,12 +15,14 @@ def pose(text):
     return data
 
 class Stereo:
-    def __init__(self):
+    def __init__(self,ipd=63):
+        if not isinstance(ipd,int) or not 55<=ipd<=75: raise ValueError("Invalid game IPD")
         self.area = mmap.mmap(-1,LENGTH,tagname=NAME)
         self.seq = 0
         self.last = time.monotonic()
         self.frame = 0
         self.area[:128] = bytes(128)
+        struct.pack_into("<I",self.area,40,ipd)
     def publish(self,data):
         self.seq = (self.seq + 2) & 0xffffffff
         struct.pack_into("<I",self.area,8,self.seq-1)
@@ -53,8 +55,8 @@ class Stereo:
         self.area[:4]=bytes(4)
         self.area.close()
 
-def run_vr(ws,ended,stop,jpg):
-    link=Stereo()
+def run_vr(ws,ended,stop,jpg,ipd=63):
+    link=Stereo(ipd)
     worker=threading.Thread(target=link.receive,args=(ws,ended),daemon=True)
     worker.start()
     try:

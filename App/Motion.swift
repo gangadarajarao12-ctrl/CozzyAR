@@ -83,7 +83,7 @@ struct HandMotion {
         for i in 0..<21 {
             // Fade the last complete observation. Never revive a joint that
             // expired before the whole hand disappeared.
-            guard let goal = target[i], stamped[i] == last || time-stamped[i] < 0.14 else {
+            guard let goal = target[i], stamped[i] == last || time-stamped[i] < gestureTimeout else {
                 rendered[i] = nil
                 continue
             }

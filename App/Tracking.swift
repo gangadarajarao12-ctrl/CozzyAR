@@ -351,6 +351,7 @@ final class Tracking: NSObject, ARSessionDelegate {
             var span:Float = 0
             if let c = wrist, c.confidence > 0.22, let d = index, d.confidence > 0.22 { span = length(c,d) }
             else if let c = wrist, c.confidence > 0.22, let d = middle, d.confidence > 0.28 { span = length(c,d)*0.95 }
+            else if let c = wrist, c.confidence > 0.23, let d = pts[.ringMCP], d.confidence > 0.29 { span = length(c,d) }
             else if let c = index, let d = little, min(c.confidence,d.confidence) > 0.38 { span = length(c,d)*1.18 }
             guard span > 0.034 else { return nil }
             let joints = names.map { name -> Point2? in

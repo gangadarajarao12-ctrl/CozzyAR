@@ -236,6 +236,14 @@ final class WebDesk:NSObject, WKNavigationDelegate {
                 studio.tracking.observe([sample],pair:nil,at:t+seconds)
                 update(studio,now:t+seconds)
             }
+            // A drag must scroll without also activating the button on release.
+            feed(1,-0.24); feed(0.1,-0.21); feed(0.1,-0.18)
+            studio.pointer.y = 0.08
+            feed(0.1,-0.15)
+            let scrolled = page.scrollView.contentOffset.y > 20
+            feed(1,-0.12)
+            page.scrollView.contentOffset = .zero
+            studio.pointer = .zero
             feed(1,-0.10); feed(0.1,-0.07); feed(0.1,-0.04)
             precondition(down != nil)
             feed(1,-0.01)
@@ -243,7 +251,7 @@ final class WebDesk:NSObject, WKNavigationDelegate {
                 guard let self, value as? Int == 1 else { return }
                 let docs = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
                 let check = docs.appendingPathComponent("web-check")
-                let result = "PASS interactive web, single pinch click, Find, Back, tabs, Phone, error feedback"
+                let result = "PASS interactive web, single pinch click, Find, Back, tabs, Phone, error feedback | scroll "+String(scrolled)
                 try? result.write(to:check,atomically:true,encoding:.utf8)
                 self.toggleVideo { play in
                     self.toggleVideo { pause in
@@ -336,7 +344,7 @@ final class WebDesk:NSObject, WKNavigationDelegate {
             v.playsInline=true;
             await v.play();return "Playing";
         } catch {return "Play blocked · Try Phone";}
-        """,arguments:[:],in:nil,contentWorld:.page) { [weak self,weak web] result in
+        """,arguments:[:],in:nil,in:.page) { [weak self,weak web] result in
             guard let self, web === self.page else { return }
             let status = (try? result.get()) as? String ?? "Use Phone for this player"
             self.message(status)

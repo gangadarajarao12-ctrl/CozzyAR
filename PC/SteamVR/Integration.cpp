@@ -3,6 +3,11 @@
 #define COZZY_TEST
 #include "driver.cpp"
 #include <vector>
+extern "C" __declspec(dllexport) int TestGameSpacing(){
+    Bridge bridge;
+    if(!bridge.open()) return -1;
+    return int(bridge.gameIPD()*1000+0.5f);
+}
 extern "C" __declspec(dllexport) int TestSharedFrame(){
     Screen display;
     if(!display.pipe.open() || !display.pipe.live()) return 1;

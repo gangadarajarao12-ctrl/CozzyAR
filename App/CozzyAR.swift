@@ -46,6 +46,25 @@ struct CozzyARApp: App {
                             studio.format = .side
                         }
                         if args.contains("--webtest") { studio.webLaunch = .browser }
+                        if args.contains("--site-probe") {
+                            let docs = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+                            for host in ["m.youtube.com","www.crunchyroll.com"] {
+                                let config = WKWebViewConfiguration()
+                                config.websiteDataStore = .nonPersistent()
+                                config.allowsInlineMediaPlayback = true
+                                let probe = WKWebView(frame:CGRect(x:0,y:0,width:438,height:226),configuration:config)
+                                probe.load(URLRequest(url:URL(string:"https://"+host+"/")!))
+                                DispatchQueue.main.asyncAfter(deadline:.now()+10) {
+                                    probe.evaluateJavaScript("""
+                                    [document.readyState,document.body?.innerText.length>50,document.querySelectorAll('a[href]').length,!!document.querySelector('ytm-app,ytd-app')].join(' ')
+                                    """) { value,_ in
+                                        let status = host+"  "+(value as? String ?? "no DOM")
+                                        try? status.write(to:docs.appendingPathComponent(host),atomically:true,encoding:.utf8)
+                                        probe.stopLoading()
+                                    }
+                                }
+                            }
+                        }
                         studio.start(test:args.contains("--grid") || args.contains("--offsets"))
                         if args.contains("--apps") { studio.checkWorkspace() }
                         if args.contains("--keys") { studio.show(.keyboard); studio.command("A") }

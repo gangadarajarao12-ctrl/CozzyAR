@@ -22,6 +22,11 @@ struct Bridge {
         if(!data){ CloseHandle(file); file=nullptr; return false; }
         return true;
     }
+    float gameIPD() const {
+        uint32_t mm=0;
+        if(data) std::memcpy(&mm,data+40,sizeof(mm));
+        return (mm>=55 && mm<=75) ? float(mm)/1000.0f : 0.063f;
+    }
     bool live() {
         if(!data || std::memcmp(data,"CA05",4)) return false;
         DWORD stamp;
@@ -58,10 +63,10 @@ public:
         id=index;
         auto p=vr::VRProperties();
         auto h=p->TrackedDeviceToPropertyContainer(id);
-        p->SetStringProperty(h,vr::Prop_ModelNumber_String,"Cozzy AR 0.5");
+        p->SetStringProperty(h,vr::Prop_ModelNumber_String,"Cozzy AR 0.6");
         p->SetStringProperty(h,vr::Prop_ManufacturerName_String,"Cozzy");
         p->SetStringProperty(h,vr::Prop_SerialNumber_String,"cozzy-iphone-05");
-        p->SetFloatProperty(h,vr::Prop_UserIpdMeters_Float,0.063f);
+        p->SetFloatProperty(h,vr::Prop_UserIpdMeters_Float,pipe.gameIPD());
         p->SetFloatProperty(h,vr::Prop_DisplayFrequency_Float,60.f);
         p->SetFloatProperty(h,vr::Prop_SecondsFromVsyncToPhotons_Float,0.026f);
         p->SetUint64Property(h,vr::Prop_CurrentUniverseId_Uint64,55005);

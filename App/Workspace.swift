@@ -559,11 +559,20 @@ extension Studio {
         tap("Reset")
         precondition(lens.viewer.centers() == eyeCenters && lens.viewer.warp == warp)
         show(.ring)
+        let animation = Workspace()
+        _ = animation.animated(.movie,.zero,0)
+        var x:Float = 0
+        for _ in 1...30 {
+            let moved = animation.animated(.movie,Point2(1,0),1.0/60)
+            precondition(moved.x > x && moved.x <= 1)
+            x = moved.x
+        }
+        precondition(x > 0.99)
         if let jpg = Renderer.backdrop?.jpegData(compressionQuality:0.75) {
             guard let pixels = DesktopLink.decodeJPEG(jpg),renderer?.use(pixels,1,.bgra8Unorm) == true else { fatalError("PC texture") }
         } else { fatalError("JPEG fixture") }
         let dir = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
-        try? "PASS controls, notes, game modes, objects, cinema, double pinch, alignment, PC JPEG texture".write(to:dir.appendingPathComponent("workspace-result"),atomically:true,encoding:.utf8)
+        try? "PASS controls, notes, game modes, objects, cinema, double pinch, alignment, 30 animation steps, PC JPEG texture".write(to:dir.appendingPathComponent("workspace-result"),atomically:true,encoding:.utf8)
     }
 }
 #endif

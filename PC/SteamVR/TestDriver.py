@@ -17,8 +17,13 @@ assert lib.HmdDriverFactory(b'IServerTrackedDeviceProvider_004',ctypes.byref(err
 dll=ctypes.CDLL(str(folder/'integration.dll'))
 if dll.CheckBridge()!=-1:
     raise RuntimeError("An active VR session already exists. Close it before running the test.")
-link=stereo.Stereo()
+link=stereo.Stereo(67)
 try:
+    assert dll.TestGameSpacing()==67
+    import struct
+    struct.pack_into("<I",link.area,40,90)
+    assert dll.TestGameSpacing()==63
+    print("PASS optional game IPD and invalid setting fallback")
     link.publish((1,0,0,0,0.07,0.05,0))
     assert dll.CheckBridge()==1
     link.publish((0,0,0,0,0,0,0))

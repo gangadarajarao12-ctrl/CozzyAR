@@ -78,7 +78,11 @@ def share_sound(ws, ended):
         print(f"Windows audio unavailable ({exc}). Video will continue.")
 
 
-def receiver(token, stop, test=False, sound=False, mode="", mock=None):
+def selected(monitors,number):
+    if not 1<=number<len(monitors): raise ValueError("Display unavailable")
+    return monitors[number]
+
+def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1, ipd=63, expected=None):
     busy = threading.Lock()
     def stream(ws):
         try:
@@ -109,19 +113,21 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None):
                     thread.start()
                 if mode=="VR":
                     import stereo
-                    stereo.run_vr(ws,ended,stop,jpg)
+                    stereo.run_vr(ws,ended,stop,jpg,ipd)
                     return
                 import mss
-                print("Sharing monitor 1. Press Ctrl+C here to stop.")
                 with mss.mss() as screen:
+                    target = selected(screen.monitors,monitor)
+                    if target != expected: raise ValueError("Display changed, restart sharing")
+                    print(f"Sharing monitor {monitor}. Press Ctrl+C here to stop.")
                     if mode=="CONTROL":
                         from controls import Controls, WindowsInput
-                        ctl=Controls(WindowsInput(screen.monitors[1]))
+                        ctl=Controls(WindowsInput(target))
                         inputs=threading.Thread(target=ctl.pump,args=(ws,ended,stop),daemon=True)
                         inputs.start()
                     while not stop.is_set() and not ended.is_set():
                         t = time.monotonic()
-                        frame = screen.grab(screen.monitors[1])
+                        frame = screen.grab(target)
                         image = Image.frombytes("RGB",frame.size,frame.bgra,"raw","BGRX")
                         ws.send(jpg(image))
                         stop.wait(max(0,1/30-(time.monotonic()-t)))
@@ -159,6 +165,13 @@ def selftest():
                     assert Image.open(io.BytesIO(ws.recv(timeout=3))).size==(1280,720)
         server.shutdown()
         t.join(2)
+    monitors = [{}, {"left":0}, {"left":-1920}]
+    assert selected(monitors,2)=={"left":-1920}
+    for bad in (0,-1,3):
+        try: selected(monitors,bad)
+        except ValueError: continue
+        raise AssertionError("Unexpected monitor")
+    print("PASS selected desktop display and rejected invalid indices")
     import controls,stereo
     controls.test()
     stereo.test()
@@ -223,6 +236,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test",action="store_true")
     parser.add_argument("--bind",help="Local private IPv4 address on your trusted network")
+    parser.add_argument("--monitor",type=int,default=1)
+    parser.add_argument("--game-ipd",type=int,choices=range(55,76),default=63)
     args = parser.parse_args()
     if args.self_test:
         return selftest()
@@ -237,13 +252,20 @@ def main():
     if mode not in ("","CONTROL","VR"): return
     if mode=="VR":
         print("This streams SteamVR output. Start SteamVR after your phone connects.")
-    else: print("This shares the entire first monitor, including notifications. Close sensitive windows.")
+        print(f"Game IPD {args.game_ipd} mm. This does not change phone lens settings.")
+        expected = None
+    else:
+        import mss
+        with mss.mss() as screen:
+            try: expected = selected(screen.monitors,args.monitor)
+            except ValueError: parser.error("Display unavailable. Choose another monitor.")
+        print(f"Sharing all of monitor {args.monitor} ({expected['width']} x {expected['height']}), including notifications. Close sensitive windows.")
     if input("Type SHARE to allow one session: ").strip()!="SHARE": return
     sound = input("Include all Windows output audio and notifications? Type AUDIO or press Enter for silent video: ").strip()=="AUDIO"
     token = secrets.token_urlsafe(24)
     tls,pin,_ = context(str(ip))
     stop = threading.Event()
-    with serve(receiver(token,stop,sound=sound,mode=mode),str(ip),8765,ssl=tls,max_size=256,compression=None,close_timeout=2,
+    with serve(receiver(token,stop,sound=sound,mode=mode,monitor=args.monitor,ipd=args.game_ipd,expected=expected),str(ip),8765,ssl=tls,max_size=256,compression=None,close_timeout=2,
                open_timeout=6,origins=[None]) as server:
         print("Private pairing line for your iPhone only. Keep it secret and minimize this window.")
         print(f"{ip}|{pin}|{token}")
