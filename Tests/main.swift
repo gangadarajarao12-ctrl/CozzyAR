@@ -316,3 +316,47 @@ _ = sparse.sample(0.14,at:41.07)
 _ = sparse.sample(nil,at:41.22)
 verifyReplay(!sparse.closed,"a missing pinch releases at the same deadline as drawing")
 if replayFailures != 0 { print("Failed continuity replays: \(replayFailures)"); exit(1) }
+
+// v0.6 contracts for the parts of the pipeline shared by both modes.
+var interruption = FrameGate()
+precondition(interruption.step(fresh:false,now:1) == .waiting)
+precondition(interruption.step(fresh:true,now:1.1) == .waiting)
+precondition(interruption.step(fresh:true,now:1.15) == .live)
+precondition(interruption.step(fresh:false,now:10) == .waiting)
+precondition(interruption.step(fresh:true,now:10.1) == .waiting)
+precondition(interruption.step(fresh:true,now:10.2) == .live)
+precondition(interruption.step(fresh:false,now:15) == .waiting)
+precondition(interruption.step(fresh:false,now:19.2) == .expired)
+var order = HandOwner()
+var leftHand = openHand, rightHand = openHand
+leftHand.side = -1
+rightHand.side = 1
+rightHand.joints[0] = Point2(0.2,0)
+precondition(order.pick([leftHand,rightHand],prefer:1,locked:false,now:0)==1)
+precondition(order.pick([rightHand,leftHand],prefer:1,locked:true,now:0.03)==0)
+precondition(order.pick([leftHand],prefer:1,locked:true,now:0.05)==nil)
+precondition(order.pick([leftHand],prefer:1,locked:false,now:0.6)==0)
+precondition(order.pick([],prefer:0,locked:false,now:1)==nil)
+precondition(order.pick([rightHand,leftHand],prefer:-1,locked:false,now:1.2)==1)
+precondition(order.pick([leftHand,leftHand],prefer:-1,locked:true,now:1.23)==nil)
+var times = Timings()
+precondition(times.summary == "—")
+for i in 1...300 { times.add(Double(i)/1000.0) }
+times.add(.nan)
+precondition(times.count == 240 && times.percentile(0.95)==288)
+var stored = Placement()
+stored.scene = "Forest"
+stored.mix = 0.5
+let loadedScene = try JSONDecoder().decode(Placement.self,from:JSONEncoder().encode(stored))
+precondition(loadedScene.restored(camera:true).world == 5 && loadedScene.restored(camera:true).cover==0.5)
+precondition(loadedScene.restored(camera:false).cover==1)
+stored.scene = "Unknown"
+stored.mix = 12
+precondition(stored.restored(camera:true).world == 0 && stored.restored(camera:true).cover==1)
+precondition(movieKey(URL(fileURLWithPath:"/a/movie.mp4")) != movieKey(URL(fileURLWithPath:"/b/movie.mp4")))
+precondition(!movieKey(URL(fileURLWithPath:"/a/movie.mp4")).contains("movie.mp4"))
+precondition(searchDestination("One Piece ep. 3",site:"youtube")?.host=="m.youtube.com")
+precondition(searchDestination("https://youtu.be/Btf4mN37OsU",site:"youtube")?.host=="m.youtube.com")
+precondition(!validAim(fingers:true,controller:false,age:gestureTimeout,fist:false))
+precondition(validAim(fingers:true,controller:false,age:0.13,fist:false))
+print("PASS v0.6 interruption recovery, hand ownership, timings, resume, scenes, YouTube, aim")
