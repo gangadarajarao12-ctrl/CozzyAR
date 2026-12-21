@@ -47,7 +47,20 @@ final class Renderer {
             reset()
         }
     }
+    var presented:((Double)->Void)?
+    var skipped = 0
+    private var menus = [Surface:MTLTexture]()
+    func setPanel(_ ui:Workspace) {
+        let key = ui.surface
+        if let cached = menus[key] { textures[9] = cached; return }
+        let old = textures[9]
+        setImage(Glass.panel(ui),9)
+        if (key == .ring || key == .more) && old !== textures[9] { menus[key] = textures[9] }
+    }
     func reset() {
+        menus.removeAll()
+        presented = nil
+        skipped = 0
         for i in 1...12 { textures[i] = textures[0] }
         filmRef = nil
         refs.removeAll()
@@ -91,7 +104,7 @@ final class Renderer {
     }
     func draw(_ view: MTKView, _ values: [SIMD4<Float>]) {
         defer { refs.removeAll(keepingCapacity:true) }
-        guard slots.wait(timeout:.now()) == .success else { return }
+        guard slots.wait(timeout:.now()) == .success else { skipped += 1; return }
         guard let buffer = queue.makeCommandBuffer() else { slots.signal(); return }
         if !hands.segments.isEmpty {
             hands.encode(buffer)
@@ -145,6 +158,12 @@ final class Renderer {
             }
         }
         #endif
+        if let callback = presented {
+            drawable.addPresentedHandler { shown in
+                let time = shown.presentedTime
+                DispatchQueue.main.async { callback(time) }
+            }
+        }
         buffer.present(drawable)
         buffer.addCompletedHandler { [slots,hold] _ in
             withExtendedLifetime(hold) { _ = slots.signal() }

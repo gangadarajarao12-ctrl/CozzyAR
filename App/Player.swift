@@ -64,7 +64,7 @@ final class Cinema {
         close()
         if scoped { file = url; keep = true }
         label = url.lastPathComponent
-        srcKey = "play."+label
+        srcKey = movieKey(url)
         let item = AVPlayerItem(url:url)
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes:[
             kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA,

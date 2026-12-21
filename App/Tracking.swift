@@ -15,6 +15,38 @@ final class Tracking: NSObject, ARSessionDelegate {
     var coach = GestureCoach()
     var coaching = false, constrained = false
     var scans = 0
+    var preferred = 0, stale = 0, lost = 0, swaps = 0, busySkips = 0
+    var scanDelay = Timings()
+    var visionDuration = Timings()
+    private var owner = HandOwner()
+    var cancelInput:(()->Void)?
+    private var paused = false
+    private var interruptedPose = false
+    private var lastNormal:simd_float4x4?
+    private(set) var heading:Float = 0
+    private(set) var peakTurn:Float = 0
+    var limitedCount = 0
+    var canPinch:Bool { samples.first?.gap != nil && CACurrentMediaTime()-hand.lastGood < gestureTimeout }
+    func clearInput() {
+        cancelInput?()
+        hand.release()
+        closing = false
+        samples = []
+        poseHold = PoseHold()
+        lastSign = .neutral
+        lastHand = -10
+        spread = Spread()
+        primary = HandMotion()
+        secondary = HandMotion()
+        if coach.step == 1 { coach.gaps.removeAll() }
+    }
+    func setPaused(_ value:Bool) {
+        guard value != paused else { return }
+        paused = value
+        generation += 1
+        owner = HandOwner()
+        clearInput()
+    }
     var lastSign = PoseSign.neutral
     var threshold:Float {
         let t = UserDefaults.standard.float(forKey:"handThreshold5")
@@ -24,6 +56,7 @@ final class Tracking: NSObject, ARSessionDelegate {
         primary.tick(now,dt)
         secondary.tick(now,dt)
         if now-hand.lastGood > gestureTimeout && (hand.closed || hand.closing) {
+            cancelInput?()
             hand.release()
             closing = false
         }
@@ -62,6 +95,11 @@ final class Tracking: NSObject, ARSessionDelegate {
         stop()
         self.room = room
         scanning = hands
+        preferred = UserDefaults.standard.integer(forKey:"handSide6")
+        scanDelay = Timings()
+        visionDuration = Timings()
+        stale = 0; lost = 0; swaps = 0; busySkips = 0; limitedCount = 0
+        heading = 0; peakTurn = 0
         useAR = (room || hands || mesh) && ARWorldTrackingConfiguration.isSupported
         if useAR {
             let c = ARWorldTrackingConfiguration()
@@ -89,6 +127,8 @@ final class Tracking: NSObject, ARSessionDelegate {
         useAR = false
         ready = false
         scanning = false
+        paused = false
+        owner = HandOwner()
         hasDepth = false
         samples = []
         poseHold = PoseHold()
@@ -112,6 +152,9 @@ final class Tracking: NSObject, ARSessionDelegate {
     func center() {
         reference = nil
         position = RoomPosition()
+        interruptedPose = false
+        lastNormal = nil
+        heading = 0
         transform = matrix_identity_float4x4
     }
     func update(_ frame: ARFrame?) {
@@ -123,14 +166,19 @@ final class Tracking: NSObject, ARSessionDelegate {
                 position.update(.zero,reliable:false)
                 return
             }
-            ready = true
             if case .normal = frame.camera.trackingState { available = true }
             hasDepth = frame.sceneDepth != nil
             if case .notAvailable = frame.camera.trackingState {
                 position.update(.zero,reliable:false)
                 return
             }
+            ready = true
             pose = frame.camera.transform
+            if !available {
+                if !interruptedPose { limitedCount += 1 }
+                interruptedPose = true
+                position.update(.zero,reliable:false)
+            }
         } else if let att = motion.deviceMotion?.attitude {
             let m = att.rotationMatrix
             // Device to reference, landscapeRight. Map Z-up into Y-up as (x,z,-y).
@@ -140,47 +188,81 @@ final class Tracking: NSObject, ARSessionDelegate {
             ready = true
         } else { return }
         if stationary && !room { transform = matrix_identity_float4x4; return }
-        if reference == nil { reference = levelReference(pose) }
+        // Do not establish the world heading from an initializing camera.
+        // The hand test and passthrough still run during limited tracking.
+        if reference == nil && (!useAR || available) { reference = levelReference(pose) }
+        if useAR && available {
+            if interruptedPose, let prior = lastNormal, let old = levelReference(prior),
+               let new = levelReference(pose), let base = reference {
+                // Preserve the last stable yaw across a relocalization jump.
+                // Ordinary small head turns still use the measured heading.
+                let change = (old * pose).columns.2
+                if abs(atan2(change.x,change.z)) > 0.45 {
+                    reference = base * old.inverse * new
+                }
+            }
+            interruptedPose = false
+        }
+        // Compare adjacent displayed poses, including real turns during limited tracking.
+        if useAR { lastNormal = pose }
         guard let reference else { return }
         transform = reference * pose
+        heading = atan2(transform.columns.2.x,transform.columns.2.z)*180 / Float.pi
+        peakTurn = max(peakTurn,abs(heading))
         let t = transform.columns.3
         position.update(SIMD3(t.x,t.y,t.z),reliable:useAR && available)
         transform.columns.3 = SIMD4(position.offset,1)
     }
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         let interval:Double = constrained ? 0.048 : 0.031
-        guard scanning, !busy, frame.timestamp-last >= interval else { return }
+        guard scanning, !paused, frame.timestamp-last >= interval else { return }
+        if busy { busySkips += 1; return }
         busy = true
         last = frame.timestamp
         let run = generation
         let image = Exposure(pixels:frame.capturedImage)
         let captured = frame.timestamp
-        let allowPair = twoHands
+        let allowPair = twoHands || preferred != 0
         let calibration = Self.intrinsics(frame)
         visionQueue.async { [weak self] in
             guard let detector = self?.request else { return }
+            let started = CACurrentMediaTime()
             let detection = autoreleasepool { try? Self.detect(image.pixels,allowPair,calibration,detector) }
-            let pair = detection?.pair
+            let duration = CACurrentMediaTime()-started
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
-                guard self.generation == run, CACurrentMediaTime()-captured < 0.16 else { return }
+                guard self.generation == run, !self.paused else { return }
+                let age = CACurrentMediaTime()-captured
+                self.visionDuration.add(duration)
+                self.scanDelay.add(age)
+                guard age >= 0 && age < gestureTimeout else { self.stale += 1; return }
                 self.visionError = detection == nil
                 self.lastScan = captured
                 self.scans += 1
                 var readings = detection?.hands ?? []
-                if readings.count == 2, let prev = self.samples.first?.joints[0] {
-                    if let a = readings[0].joints[0], let b = readings[1].joints[0],
-                       simd_distance(prev,b) < simd_distance(prev,a) { readings.reverse() }
+                let locked = self.pinched || self.closing
+                guard let i = self.owner.pick(readings,prefer:self.preferred,locked:locked,now:captured) else {
+                    if !readings.isEmpty && locked { self.clearInput() }
+                    self.lost += 1
+                    self.observe([],pair:nil,at:captured)
+                    return
                 }
-                self.observe(readings,pair:pair,at:captured)
+                if self.owner.changed && self.primary.resetID > 0 {
+                    self.swaps += 1
+                    self.clearInput()
+                }
+                if i != 0 { readings.swapAt(0,i) }
+                if !self.twoHands { readings = Array(readings.prefix(1)) }
+                self.observe(readings,pair:self.twoHands ? detection?.pair : nil,at:captured)
             }
         }
     }
     func observe(_ readings:[HandSample], pair:Float?, at captured:Double) {
         samples = readings
         guard let sample = readings.first else {
-            if captured-lastHand > gestureTimeout {
+            if captured-lastHand >= gestureTimeout {
+                if hand.closed || hand.closing { cancelInput?() }
                 hand.release()
                 closing = false
                 lastSign = .neutral
@@ -191,6 +273,7 @@ final class Tracking: NSObject, ARSessionDelegate {
         let identity = primary.resetID
         primary.ingest(sample,at:captured)
         if identity > 0 && identity != primary.resetID {
+            cancelInput?()
             hand.release()
             poseHold = PoseHold()
             _ = spread.ratio(nil)
@@ -200,6 +283,7 @@ final class Tracking: NSObject, ARSessionDelegate {
         let sign = sample.sign
         lastSign = sign
         if pair != nil {
+            if hand.closed || hand.closing { cancelInput?() }
             poseHold = PoseHold()
             hand.release()
             closing = false
@@ -209,9 +293,15 @@ final class Tracking: NSObject, ARSessionDelegate {
         }
         _ = spread.ratio(nil)
         if let held = poseHold.update(sign,point:sample.palmRoot ?? .zero,now:captured) {
-            if coaching { coach.pose(held,captured) } else { signalPose?(held) }
+            if coaching {
+                coach.pose(held,captured)
+                if coach.step == 4, let t = coach.calibrated {
+                    UserDefaults.standard.set(t,forKey:"handThreshold5")
+                }
+            } else { signalPose?(held) }
         }
         if sign == .fist {
+            if hand.closed || hand.closing { cancelInput?() }
             closing = false
             hand.release()
             return
@@ -221,7 +311,6 @@ final class Tracking: NSObject, ARSessionDelegate {
             coach.observe(sample.gap,at:captured)
             if was == nil, let t = coach.calibrated {
                 hand.threshold = t
-                UserDefaults.standard.set(t,forKey:"handThreshold5")
                 hand.release()
             }
         }
@@ -272,7 +361,8 @@ final class Tracking: NSObject, ARSessionDelegate {
             if let a = pts[.thumbTip], let b = pts[.indexTip], min(a.confidence,b.confidence) > 0.32 {
                 gap = length(a,b)/span
             }
-            return HandSample(joints:joints,gap:gap)
+            let side = obs.chirality == .left ? -1 : (obs.chirality == .right ? 1 : 0)
+            return HandSample(joints:joints,gap:gap,side:side)
         }
         if points.count == 2 && points.allSatisfy({ ($0.gap ?? 1) < 0.39 && $0.sign != .fist }),
            let a = points[0].joints[8], let b = points[1].joints[8] {

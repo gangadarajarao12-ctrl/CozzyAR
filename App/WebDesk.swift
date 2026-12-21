@@ -13,6 +13,48 @@ final class WebDesk:NSObject, WKNavigationDelegate {
     private let pair = WebPair()
     private let panel = UIView()
     private let cursor = UIView()
+    private let trace = CAShapeLayer()
+    private var scrollStart:CGFloat = 0
+    private(set) var phone = false
+    private var phoneButton = UIButton(type:.custom)
+    func contains(_ view:UIView?) -> Bool { view?.isDescendant(of:panel) == true }
+    func cancelGesture() {
+        down = nil
+        swiping = false
+        if let hover { style(hover,false) }
+        hover = nil
+    }
+    private func swapDisplay() {
+        cancelGesture()
+        phone.toggle()
+        studio?.ui.pendingPinch = false
+        (pair.layer as? CAReplicatorLayer)?.instanceCount = phone ? 1 : 2
+        panel.center = phone ? CGPoint(x:base.bounds.midX,y:base.bounds.midY) : CGPoint(x:layout.primary.midX,y:layout.primary.midY)
+        phoneButton.setTitle(phone ? "VR" : "Phone",for:.normal)
+        cursor.isHidden = phone
+        trace.path = nil
+        UIView.performWithoutAnimation { resize() }
+        message(phone ? "Touch mode  ·  VR to return" : "Check both views before use")
+    }
+    private func showHand(_ studio:Studio) {
+        let hand = studio.tracking.primary
+        guard studio.handOn, studio.ui.bones, hand.alpha > 0 else { trace.path = nil; return }
+        func at(_ p:Point2) -> CGPoint { CGPoint(x:219+CGFloat(p.x)*505,y:153-CGFloat(p.y)*540) }
+        let path = UIBezierPath()
+        for digit in 0..<5 {
+            var prev = hand.rendered[0]
+            for j in 1...4 {
+                let joint = hand.rendered[digit*4+j]
+                if let a = prev,let b = joint { path.move(to:at(a)); path.addLine(to:at(b)) }
+                prev = joint
+            }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        trace.path = path.cgPath
+        trace.opacity = hand.alpha * (studio.tracking.pinched ? 0.86 : 0.48)
+        CATransaction.commit()
+    }
     private let keyboard = UIView()
     private let prompt = UILabel()
     private let address = UILabel()
@@ -63,7 +105,7 @@ final class WebDesk:NSObject, WKNavigationDelegate {
             buttons.append(b)
             panel.addSubview(b)
         }
-        address.frame = CGRect(x:11,y:269,width:304,height:35)
+        address.frame = CGRect(x:11,y:269,width:240,height:35)
         address.font = .systemFont(ofSize:14,weight:.semibold)
         address.textColor = .systemMint
         panel.addSubview(address)
@@ -72,6 +114,9 @@ final class WebDesk:NSObject, WKNavigationDelegate {
             buttons.append(b)
             panel.addSubview(b)
         }
+        phoneButton = button("Phone",CGRect(x:254,y:270,width:63,height:32))
+        buttons.append(phoneButton)
+        panel.addSubview(phoneButton)
         keyboard.frame = CGRect(x:0,y:40,width:438,height:226)
         keyboard.backgroundColor = panel.backgroundColor
         prompt.frame = CGRect(x:10,y:1,width:415,height:39)
@@ -89,11 +134,18 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         cursor.layer.shadowOpacity = 0.95
         cursor.layer.shadowRadius = 2
         cursor.isUserInteractionEnabled = false
+        trace.frame = panel.bounds
+        trace.strokeColor = UIColor.systemMint.cgColor
+        trace.lineWidth = 2
+        trace.lineCap = .round
+        trace.fillColor = nil
+        panel.layer.addSublayer(trace)
         panel.addSubview(cursor)
         switchTab(0)
     }
     private func resize() {
-        let fit = min(layout.primary.width/size.width,layout.primary.height/size.height)
+        let area = phone ? base.bounds.insetBy(dx:14,dy:10) : layout.primary
+        let fit = min(area.width/size.width,area.height/size.height)
         UIView.animate(withDuration:0.16,delay:0,options:[.beginFromCurrentState,.allowUserInteraction]) {
             self.panel.transform = CGAffineTransform(scaleX:fit*self.scale,y:fit*self.scale)
         }
@@ -113,6 +165,7 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         b.setTitleColor(selected ? .black:.white,for:.normal)
     }
     private func switchTab(_ i:Int) {
+        cancelGesture()
         keyboard.isHidden = true
         if !tabs.isEmpty {
             page.pauseAllMediaPlayback(completionHandler:nil)
@@ -130,11 +183,15 @@ final class WebDesk:NSObject, WKNavigationDelegate {
             tabs.append(web)
             #if targetEnvironment(simulator)
             if ProcessInfo.processInfo.arguments.contains("--webtest") {
+                let docs = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+                let media = (try? Data(contentsOf:docs.appendingPathComponent("stereo.mp4")))?.base64EncodedString() ?? ""
                 web.loadHTMLString("""
                 <meta name="viewport" content="width=device-width, initial-scale=1">
                 <style>body{background:#133047;color:white;font:18px system-ui;margin:24px}
                 button{width:100%;height:140px;border:0;background:#144c60;border-radius:16px;color:white;font:20px system-ui}</style>
-                <button onclick="this.textContent='Selection received'; this.style.background='#116054'">Test selection</button><p>Offline browser test</p>
+                <button onclick="window.count=(window.count||0)+1;this.textContent='Selection received'; this.style.background='#116054'">Test selection</button><p>Offline browser test</p>
+                <video playsinline muted loop preload="auto" width="320" src="data:video/mp4;base64,\(media)"></video>
+                <div style="height:900px"></div>
                 """,baseURL:nil)
             } else { web.load(URLRequest(url:home)) }
             #else
@@ -142,6 +199,7 @@ final class WebDesk:NSObject, WKNavigationDelegate {
             #endif
         }
         panel.insertSubview(page,belowSubview:keyboard)
+        panel.layer.insertSublayer(trace,below:cursor.layer)
         label()
     }
     private func label() {
@@ -152,11 +210,46 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         label()
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--webtest") {
-            activate(CGPoint(x:171,y:92))
-            webView.evaluateJavaScript("document.querySelector('button').textContent") { value,_ in
-                if value as? String == "Selection received" {
-                    let docs = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
-                    try? "PASS interactive web".write(to:docs.appendingPathComponent("web-check"),atomically:true,encoding:.utf8)
+            guard tab == 0, let studio else { return }
+            func key(_ text:String) {
+                let choices = keyboard.isHidden ? buttons : buttons+letters
+                tapped(choices.first { $0.currentTitle == text }!)
+            }
+            key("Find"); key("a"); key("b"); key("Erase")
+            precondition(typed == "a")
+            key("Back")
+            precondition(keyboard.isHidden)
+            key("Tab"); precondition(tab == 1); key("Tab")
+            key("Phone"); precondition(phone); key("VR")
+            precondition(!phone && page === webView)
+            self.webView(webView,didFailProvisionalNavigation:nil,withError:URLError(.notConnectedToInternet))
+            precondition(address.text?.contains("Load failed") == true)
+            // Drive the actual grip recognizer with open, close, close and release.
+            let t = CACurrentMediaTime()
+            studio.ui.controllerUntil = t+0.5
+            func feed(_ gap:Float, _ seconds:Double) {
+                var joints = [Point2?](repeating:nil,count:21)
+                joints[0] = Point2(0,-0.16)
+                joints[5] = .zero
+                joints[8] = .zero
+                let sample = HandSample(joints:joints,gap:gap)
+                studio.tracking.observe([sample],pair:nil,at:t+seconds)
+                update(studio,now:t+seconds)
+            }
+            feed(1,-0.10); feed(0.1,-0.07); feed(0.1,-0.04)
+            precondition(down != nil)
+            feed(1,-0.01)
+            webView.evaluateJavaScript("window.count") { [weak self] value,_ in
+                guard let self, value as? Int == 1 else { return }
+                let docs = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+                let check = docs.appendingPathComponent("web-check")
+                let result = "PASS interactive web, single pinch click, Find, Back, tabs, Phone, error feedback"
+                try? result.write(to:check,atomically:true,encoding:.utf8)
+                self.toggleVideo { play in
+                    self.toggleVideo { pause in
+                        let report = result+" | Local media: "+play+" / "+pause
+                        try? report.write(to:check,atomically:true,encoding:.utf8)
+                    }
                 }
             }
         }
@@ -172,7 +265,19 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         } else { decisionHandler(.allow) }
     }
     func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {
-        if (error as NSError).code != NSURLErrorCancelled { message("Page unavailable  ·  Try Back") }
+        if webView === page && (error as NSError).code != NSURLErrorCancelled {
+            cancelGesture()
+            message("Load failed  ·  Back or Home")
+        }
+    }
+    func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) {
+        self.webView(webView,didFailProvisionalNavigation:navigation,withError:error)
+    }
+    func webView(_ webView:WKWebView,didStartProvisionalNavigation navigation:WKNavigation!) {
+        if webView === page { cancelGesture(); message("Loading…") }
+    }
+    func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
+        if webView === page { cancelGesture(); message("Page stopped  ·  Use Home") }
     }
     func message(_ value:String) {
         address.text = value
@@ -198,20 +303,16 @@ final class WebDesk:NSObject, WKNavigationDelegate {
     @objc func tapped(_ button:UIButton) {
         guard let key = button.currentTitle else { return }
         switch key {
+        case "Phone","VR": swapDisplay()
         case "Apps": dismiss()
-        case "Back": if !keyboard.isHidden { keyboard.isHidden = true } else { page.goBack() }
+        case "Back": if !keyboard.isHidden { keyboard.isHidden = true } else if page.canGoBack { page.goBack() } else { message("First page in this tab") }
         case "Home": keyboard.isHidden = true; page.load(URLRequest(url:home))
         case "Tab": switchTab(1-tab)
         case "Find": typed = ""; showKeyboard()
         case "−","+": scale = min(1,max(0.70,scale+(key == "+" ? 0.075 : -0.075))); resize()
         case "↑","↓": scroll(key == "↑" ? -1:1)
         case "Play":
-            page.evaluateJavaScript("""
-            (()=>{const v=document.querySelector('video'); if(!v)return false;
-              if(v.paused)v.play();else v.pause(); return true})()
-            """) { [weak self] value,_ in
-                if value as? Bool != true { self?.message("Try the page’s own player") }
-            }
+            toggleVideo()
         case "123","ABC": digits.toggle(); showKeyboard()
         case "Cancel": keyboard.isHidden = true
         case "Go":
@@ -222,6 +323,24 @@ final class WebDesk:NSObject, WKNavigationDelegate {
             if key == "Erase" { if !typed.isEmpty { typed.removeLast() } }
             else if typed.count < 140 { typed += key == "Space" ? " " : key }
             prompt.text = typed
+        }
+    }
+    private func toggleVideo(_ done:((String)->Void)? = nil) {
+        let web = page
+        web.callAsyncJavaScript("""
+        const videos = Array.from(document.querySelectorAll('video'));
+        const v = videos.find(x => !x.paused) || videos.sort((a,b)=>b.clientWidth-a.clientWidth)[0];
+        if (!v) return "Use Phone for this player";
+        try {
+            if(!v.paused) {v.pause();return "Paused";}
+            v.playsInline=true;
+            await v.play();return "Playing";
+        } catch {return "Play blocked · Try Phone";}
+        """,arguments:[:],in:nil,contentWorld:.page) { [weak self,weak web] result in
+            guard let self, web === self.page else { return }
+            let status = (try? result.get()) as? String ?? "Use Phone for this player"
+            self.message(status)
+            done?(status)
         }
     }
     func scroll(_ direction:Int) {
@@ -241,10 +360,11 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         if(typeof a.click!=='function')return false;
         a.click();return true})()
         """) { [weak self] ok,_ in
-            if ok as? Bool != true { self?.message("Use Find for search · Handheld for forms") }
+            if ok as? Bool != true { self?.message("Find for search · Phone for forms") }
         }
     }
     func select() {
+        guard !phone else { return }
         lastPress = CACurrentMediaTime()
         if let hover { tapped(hover) }
         else if keyboard.isHidden { activate(CGPoint(x:point.x,y:point.y-40)) }
@@ -252,6 +372,8 @@ final class WebDesk:NSObject, WKNavigationDelegate {
     func update(_ studio:Studio, now:Double) {
         if studio.ui.isRing || !studio.dock { dismiss(); return }
         if toastUntil > 0 && now > toastUntil { toastUntil = -10; label() }
+        if phone { studio.ui.pendingPinch = false; return }
+        showHand(studio)
         var p = studio.pointer
         if studio.ui.handPoint == nil && now > studio.ui.controllerUntil && !studio.lens.viewer.still {
             let dir = studio.tracking.transform.columns.2
@@ -261,7 +383,8 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         let y = min(305,max(0,153-CGFloat(p.y)*540))
         point = CGPoint(x:x,y:y)
         cursor.center = point
-        cursor.layer.borderColor = studio.ui.aimIsLive ? UIColor.white.cgColor : UIColor.systemOrange.cgColor
+        let color:UIColor = studio.ui.aimIsLive ? (studio.tracking.canPinch ? .systemMint : .white) : .systemOrange
+        cursor.layer.borderColor = color.cgColor
         let b = buttons.first { $0.frame.contains(point) } ?? letters.first {
             !keyboard.isHidden && $0.frame.contains(CGPoint(x:x,y:y-40))
         }
@@ -275,21 +398,23 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         if studio.ui.pendingPinch {
             studio.ui.pendingPinch = false
             if hover != nil { select(); return }
-            if keyboard.isHidden { down = point; swiping = false }
+            if keyboard.isHidden { down = point; scrollStart = page.scrollView.contentOffset.y; swiping = false }
         }
         if let anchor = down {
             let tracking = studio.tracking
-            if now-tracking.lastHand > 0.14 || !studio.ui.aimIsLive { down = nil; return }
+            if now-tracking.lastHand >= gestureTimeout || !studio.ui.aimIsLive { down = nil; return }
             if !tracking.usablePinch {
                 down = nil
                 if !swiping, let gap = tracking.samples.first?.gap, gap > tracking.threshold+0.16 {
                     activate(CGPoint(x:anchor.x,y:anchor.y-40))
                     lastPress = now
                 }
-            } else if abs(y-anchor.y)>22 {
-                scroll(y < anchor.y ? 1:-1)
+            } else if swiping || abs(y-anchor.y)>14 {
                 swiping = true
-                down = point
+                let v = page.scrollView
+                let delta = (anchor.y-y)*1.65
+                let bottom = max(0,v.contentSize.height-v.bounds.height)
+                v.contentOffset = CGPoint(x:0,y:min(bottom,max(0,scrollStart+delta)))
             }
         }
     }

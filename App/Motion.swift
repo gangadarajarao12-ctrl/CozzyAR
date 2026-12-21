@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import CryptoKit
 
 // Use one deadline for gesture continuity on the capture and display clocks.
 let gestureTimeout = 0.145
@@ -187,6 +188,7 @@ func searchDestination(_ query:String,site:String) -> URL? {
         let raw = value.contains("://") ? value : "https://"+value
         guard let u = URLComponents(string:raw), u.scheme == "https", u.user == nil,
               u.password == nil, let host = u.host, !host.isEmpty else { return nil }
+        if let id = youTubeVideoID(raw) { return URL(string:"https://m.youtube.com/watch?v="+id) }
         return u.url
     }
     let target:(String,String)
@@ -203,5 +205,78 @@ func searchDestination(_ query:String,site:String) -> URL? {
 // Finger dwell starts from scratch on reacquisition. A controller or
 // intentional head aim does not depend on the hand detector.
 func validAim(fingers:Bool, controller:Bool, age:Double, fist:Bool) -> Bool {
-    !fingers || controller || (!fist && age >= 0 && age < 0.12)
+    !fingers || controller || (!fist && age >= 0 && age < gestureTimeout)
+}
+
+// Keep titles and paths out of playback preferences. Existing filename-only
+// positions are ambiguous, so only read marks recorded for this exact URL.
+func movieKey(_ url:URL) -> String {
+    let key = SHA256.hash(data:Data(url.standardizedFileURL.absoluteString.utf8))
+    return "resume6."+Data(key).base64EncodedString()
+}
+
+struct FrameGate {
+    enum State { case waiting, live, expired }
+    private var since: Double?
+    private var consecutive = 0
+    mutating func step(fresh:Bool, now:Double) -> State {
+        if since == nil { since = now }
+        consecutive = fresh ? min(2,consecutive+1) : 0
+        if consecutive == 2 { since = nil; return .live }
+        return now-(since ?? now) >= 4 ? .expired : .waiting
+    }
+}
+
+struct HandOwner {
+    private var anchor:Point2?
+    private var side = 0
+    private var last = -10.0
+    private(set) var changed = false
+    mutating func pick(_ hands:[HandSample], prefer:Int, locked:Bool, now:Double) -> Int? {
+        changed = false
+        guard !hands.isEmpty else { return nil }
+        let keep = now-last < 0.30 && anchor != nil
+        var best:Int?, cost = Float.infinity, runnerUp = Float.infinity
+        for (i,h) in hands.enumerated() {
+            guard h.joints.count == 21, let pos = h.palmRoot ?? h.joints[0] else { continue }
+            let distance = simd_distance(pos,anchor ?? pos)
+            let swap = side != 0 && h.side != 0 && h.side != side
+            if locked && (!keep || swap || distance > 0.19) { continue }
+            var rank:Float = keep ? distance : 0
+            if keep && swap { rank += 0.26 }
+            if !locked && prefer != 0 && h.side == prefer { rank -= 0.65 }
+            if rank < cost { runnerUp = cost; cost = rank; best = i }
+            else { runnerUp = min(runnerUp,rank) }
+        }
+        guard let i = best, !locked || runnerUp-cost > 0.035 else { return nil }
+        let h = hands[i]
+        let next = h.palmRoot ?? h.joints[0]
+        changed = !keep || (h.side != 0 && side != 0 && side != h.side)
+            || simd_distance(next ?? .zero,anchor ?? .zero) > 0.29
+        if changed || h.side != 0 { side = h.side }
+        anchor = next
+        last = now
+        return i
+    }
+}
+
+// Bounded rolling samples, in milliseconds. Sorting only happens on exit.
+struct Timings {
+    private var values = [Int]()
+    private var cursor = 0
+    var count:Int { values.count }
+    mutating func add(_ seconds:Double) {
+        guard seconds.isFinite, (0...60).contains(seconds) else { return }
+        let ms = Int((1000*seconds).rounded())
+        if count < 240 { values.append(ms) }
+        else { values[cursor] = ms }
+        cursor = (cursor+1)%240
+    }
+    func percentile(_ p:Double) -> Int {
+        guard count > 0 else { return 0 }
+        return values.sorted()[max(0,Int(ceil(min(1,max(0,p))*Double(count)))-1)]
+    }
+    var summary:String {
+        count == 0 ? "—" : "\(percentile(0.5)) / \(percentile(0.95)) / \(percentile(0.99)) ms  (\(count))"
+    }
 }

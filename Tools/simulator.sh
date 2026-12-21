@@ -22,7 +22,7 @@ for mode in apps movie grid offsets keys solids play photo ink theater skeleton 
     xcrun simctl launch --terminate-running-process "$udid" app.cozzyar.personal --preview "--$mode"
     sleep 9
     xcrun simctl io "$udid" screenshot "build/$mode.png"
-    if [[ "$mode" == webtest ]]; then grep -q "PASS interactive web" "$container"/Documents/web-check; fi
+    if [[ "$mode" == webtest ]]; then cat "$container"/Documents/web-check; echo; grep -q "PASS interactive web" "$container"/Documents/web-check; fi
     if [[ "$mode" == apps ]]; then cat "$container"/Documents/workspace-result; fi
 done
 xcrun simctl launch --terminate-running-process "$udid" app.cozzyar.personal --hands-panel

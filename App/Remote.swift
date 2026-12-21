@@ -40,7 +40,7 @@ extension Studio {
             return
         }
         ui.pendingPinch = false
-        guard now-tracking.lastHand < 0.14, let point = target else {
+        guard ui.aimIsLive, now-tracking.lastHand < gestureTimeout, let point = target else {
             remote.cancelled = true
             releaseRemote()
             return

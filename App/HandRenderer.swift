@@ -38,7 +38,7 @@ final class HandRenderer {
     func add(_ pose:HandMotion, _ pinch:Bool, _ amount:Float, _ wire:Bool) {
         let alpha = pose.alpha*amount
         let points = pose.rendered
-        guard alpha > 0, let w = points[0], let m = points[9] ?? points[5] else { return }
+        guard alpha > 0, let w = points[0], let m = points[9] ?? points[5] ?? points[13] ?? points[17] else { return }
         let span = min(Float(0.36),max(Float(0.045),simd_distance(w,m)))
         let side = (points[17] ?? m)-(points[5] ?? m)
         let wrist = w + (m-w)*0.13

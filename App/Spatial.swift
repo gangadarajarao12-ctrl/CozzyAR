@@ -7,6 +7,7 @@ struct HandSample {
     // Wrist followed by thumb, index, middle, ring, little finger (four joints each).
     var joints: [Point2?]
     var gap: Float?
+    var side = 0
     var palmRoot: Point2? {
         guard joints.count == 21 else { return nil }
         if let middle = joints[9] { return middle }
@@ -63,6 +64,13 @@ struct Placement: Codable {
     var immersive: Float = 0
     var dim = true
     var rememberClock: Bool?
+    var scene: String?
+    var mix: Float?
+    static let scenes = ["Orbit","Void","Sunset","Lake","Moon","Forest","Theater"]
+    func restored(camera:Bool) -> (world:Int,cover:Float) {
+        let world = Self.scenes.firstIndex(of:scene ?? (immersive == 1 ? "Sunset":"Orbit")) ?? 0
+        return (world,camera ? min(1,max(0,mix ?? 1)) : 1)
+    }
     static var key: String { "cozzy.workspace.4" }
     static func load(movie: Bool) -> Placement {
         let data = UserDefaults.standard.data(forKey:key + String(movie))

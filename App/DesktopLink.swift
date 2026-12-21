@@ -9,7 +9,26 @@ final class DesktopLink: NSObject, URLSessionDelegate, @unchecked Sendable {
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
     private var pin = ""
-    private var pending: UIImage?
+    private var pending: CVPixelBuffer?
+    var decodeTimes = Timings()
+    var skips = 0
+    static func decodeJPEG(_ data:Data) -> CVPixelBuffer? {
+        guard let cg = UIImage(data:data)?.cgImage else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0, w <= 8192, h <= 4320, w*h <= 12000000 else { return nil }
+        var pixels:CVPixelBuffer?
+        let attrs:[String:Any] = [kCVPixelBufferIOSurfacePropertiesKey as String:[:] as [String:Any],
+                                  kCVPixelBufferMetalCompatibilityKey as String:true]
+        guard CVPixelBufferCreate(nil,w,h,kCVPixelFormatType_32BGRA,attrs as CFDictionary,&pixels) == kCVReturnSuccess,
+              let pixels, CVPixelBufferLockBaseAddress(pixels,[]) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pixels,[]) }
+        let layout = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let base = CVPixelBufferGetBaseAddress(pixels),
+              let context = CGContext(data:base,width:w,height:h,bitsPerComponent:8,bytesPerRow:CVPixelBufferGetBytesPerRow(pixels),
+                                      space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:layout) else { return nil }
+        context.draw(cg,in:CGRect(x:0,y:0,width:w,height:h))
+        return pixels
+    }
     private var audio: DesktopAudio?
     var audioPlaying: Bool { audio?.engine.isRunning == true }
     private var soundError = false
@@ -111,22 +130,25 @@ final class DesktopLink: NSObject, URLSessionDelegate, @unchecked Sendable {
                 if !self.decoding && self.pending == nil {
                     self.decoding = true
                     self.decode.async { [weak self,weak ws] in
-                        let image = UIImage(data:d)?.preparingForDisplay()
+                        let start = CACurrentMediaTime()
+                        let image = Self.decodeJPEG(d)
+                        let elapsed = CACurrentMediaTime()-start
                         DispatchQueue.main.async {
                             guard let self, let ws, self.task === ws else { return }
                             self.decoding = false
                             guard let image else { return }
-                            self.aspect = Float(image.size.width/max(1,image.size.height))
+                            self.decodeTimes.add(elapsed)
+                            self.aspect = Float(CVPixelBufferGetWidth(image))/Float(CVPixelBufferGetHeight(image))
                             self.pending = image
                             self.last = CACurrentMediaTime()
                         }
                     }
-                }
+                } else { self.skips += 1 }
                 self.receive(ws)
             }
         }
     }
-    func consume() -> UIImage? { defer { pending = nil }; return pending }
+    func consume() -> CVPixelBuffer? { defer { pending = nil }; return pending }
     func stop() {
         task?.cancel(with:.goingAway,reason:nil)
         task = nil
@@ -135,6 +157,8 @@ final class DesktopLink: NSObject, URLSessionDelegate, @unchecked Sendable {
         failure = nil
         pin = ""
         pending = nil
+        decodeTimes = Timings()
+        skips = 0
         audio?.stop()
         audio = nil
         soundError = false

@@ -130,6 +130,7 @@ struct Headset: UIViewRepresentable {
         let twice = UITapGestureRecognizer(target:context.coordinator,action:#selector(Input.center))
         twice.numberOfTapsRequired = 2
         tap.require(toFail:twice)
+        for recognizer in [tap,twice,hold] as [UIGestureRecognizer] { recognizer.delegate = context.coordinator }
         v.addGestureRecognizer(tap)
         v.addGestureRecognizer(twice)
         v.addGestureRecognizer(hold)
@@ -137,7 +138,12 @@ struct Headset: UIViewRepresentable {
     }
     func updateUIView(_ uiView: MTKView,context:Context) {}
     func makeCoordinator() -> Input { Input(studio) }
-    class Input:NSObject {
+    class Input:NSObject,UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch) -> Bool {
+            guard let web = studio.browser else { return true }
+            if gestureRecognizer is UILongPressGestureRecognizer { return !web.contains(touch.view) }
+            return false
+        }
         let studio: Studio
         init(_ studio:Studio) { self.studio = studio }
         @objc func tap() { studio.press() }
@@ -179,7 +185,7 @@ struct Launch:View {
                         Button { sheet = .help } label: { Image(systemName:"questionmark.circle").font(.title2) }.padding(.leading,6)
                     }.font(.subheadline.weight(.medium))
                     Spacer()
-                    Text("05   /   ORBITAL LOUNGE").tracking(2).font(.system(size:11,weight:.bold)).foregroundStyle(ice)
+                    Text("0.6.0 (6)   /   ORBITAL LOUNGE").tracking(2).font(.system(size:11,weight:.bold)).foregroundStyle(ice)
                     Text("Your private orbit").font(.system(size:min(52,geo.size.height*0.117),weight:.semibold,design:.rounded))
                     HStack(spacing:12) {
                         Button { proceed() } label: {
@@ -213,13 +219,13 @@ struct Launch:View {
             }.frame(width:geo.size.width,height:geo.size.height)
         }.ignoresSafeArea()
         .sheet(item:$sheet,onDismiss:{
-            if wantsTest || wantsStream || wantsHands { proceed() }
+            if wantsTest || wantsStream || wantsHands || wantsApps { proceed() }
         }) { option in
             switch option {
             case .browser: Browser(studio:studio,initial:"")
             case .youtube: Browser(studio:studio,initial:"https://www.youtube.com")
             case .anime: Browser(studio:studio,initial:"https://www.crunchyroll.com")
-            case .hands: HandsPanel(studio:studio) { wantsHands = true; sheet = nil }
+            case .hands: HandsPanel(studio:studio,check:{ wantsHands = true; sheet = nil },preview:{ wantsApps = true; sheet = nil })
             case .optics: Optics(studio:studio) { wantsTest = true; sheet = nil }
             case .desktop: DesktopPanel(studio:studio) { wantsStream = true; sheet = nil }
             case .media: Library(studio:studio)
@@ -349,7 +355,7 @@ struct Optics:View {
                     studio.lens.stereo = true
                 }
             } header: {
-                Text("IRUSU Monster   •   0.4")
+                Text("IRUSU Monster   •   v0.4 optics")
             } footer: {
                 Text("Set lens centers to the distance between the two lenses. Choose Centered if the phone sits in the middle of the holder. The stationary grid has one gold dot per eye. Tap to exit. Stop if you see double or feel strain.")
             }
@@ -369,7 +375,7 @@ struct Optics:View {
                 Text("Offsets are in millimeters. Positive values move right or up. Display width defaults to iPhone 17 Pro Max. Distortion 1.00 uses IRUSU’s profile.").font(.footnote)
             }
             Section {
-                Picker("Scene",selection:$studio.space) {
+                Picker("Scene",selection:Binding(get:{studio.space},set:{studio.overrideScene = true; studio.space = $0})) {
                     ForEach(Space.allCases,id:\.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
                 Toggle("Split view for VR", isOn:$studio.lens.stereo)
@@ -397,8 +403,13 @@ struct Optics:View {
 }
 
 struct HandsPanel: View {
+    @AppStorage("handSide6") private var side = 0
+    @AppStorage("diagnostics6") private var report = false
+    @AppStorage("timing6") private var timings = ""
+    @AppStorage("lastExit6") private var reason = ""
     @ObservedObject var studio: Studio
     let check: () -> Void
+    let preview: () -> Void
     @Environment(\.openURL) var openURL
     @Environment(\.scenePhase) var phase
     @AppStorage("useFinger") private var fingers = true
@@ -408,6 +419,13 @@ struct HandsPanel: View {
         SheetBody(title:"Hand tracking") {
             Section {
                 Toggle("Pinch to select in the headset",isOn:$studio.lens.hands)
+                Picker("Preferred hand",selection:$side) {
+                    Text("Auto").tag(0)
+                    Text("Left").tag(-1)
+                    Text("Right").tag(1)
+                }.pickerStyle(.segmented)
+                Text(studio.lens.hands ? (bones ? "Headset hands on • Model visible" : "Headset hands on • Pointer only") : "Headset hands off • Test works independently")
+                    .font(.footnote).foregroundStyle(.mint)
                 if permission == .denied {
                     Button("Open camera settings") {
                         if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) }
@@ -416,9 +434,10 @@ struct HandsPanel: View {
                     Text("Camera access is restricted on this phone.")
                 } else {
                     Button(action:check) { Label("Test with rear camera",systemImage:"camera.viewfinder") }
+                    Button(action:preview) { Label("Preview headset settings",systemImage:"viewfinder") }
                 }
             } footer: {
-                Text("Take the phone out of the headset. Hold it sideways with the port on the right. Show your whole hand to the back camera in good light. Follow the four prompts. Hold a palm, pinch until calibrated, open and pinch again, then make a fist. Tap to exit. The last number is hand scans per second.")
+                Text("Test uses one wire hand. Preview uses your actual settings. Take the phone out of the headset. Hold it sideways with the port on the right. Show your whole hand to the back camera in good light. Follow the four prompts. Hold a palm, pinch until calibrated, open and pinch again, then make a fist. Tap to exit. The last number is hand scans per second.")
             }
             Section("In the headset") {
                 Toggle("Point with your index finger",isOn:$fingers)
@@ -427,6 +446,15 @@ struct HandsPanel: View {
                 Button("Reset pinch calibration") { UserDefaults.standard.removeObject(forKey:"handThreshold5") }
                 Toggle("Resize with two pinches",isOn:$studio.lens.twoHands).disabled(!studio.lens.hands)
                 Toggle("Select with a 1.5 second gaze",isOn:$studio.lens.dwell)
+            }
+            Section("Session report • 0.6.0 (6)") {
+                Toggle("Keep last timing report on this iPhone",isOn:$report)
+                    .onChange(of:report) { _,enabled in if !enabled { timings = "" } }
+                Text("Exit to see the latest report. Only counts and timings are saved. Metal frame timings exclude web pages.")
+                    .font(.footnote)
+                if !reason.isEmpty { Text("Last exit • "+reason) }
+                if report && !timings.isEmpty { Text(timings).font(.caption.monospacedDigit()).textSelection(.enabled) }
+                Button("Clear report") { reason = ""; timings = "" }
             }
         }
         .onChange(of:phase) { _, value in
@@ -456,7 +484,7 @@ struct HelpPanel:View {
         SheetBody(title:"Quick guide") {
             Text("Check hands → Test with rear camera runs the four-step palm, pinch and fist tutorial. Open your fingers first after losing tracking. Apps → Play → Night starts Night Watch. Pinch the moving shadow in your beam.")
             Text("Keep the charging port on your right. Hold a still open palm for Apps. Point your index finger and pinch to select. Close your fist to hide controls. Grab a panel to drag and release to place. Double-pinch to bring it forward or send it back.")
-            Text("Apps → YouTube, Anime, or More → Web opens two views of one page. Find searches, Tab switches pages and Apps returns. Pinch to click or hold and swipe to scroll. If video is missing in either eye, exit. Use Web from the home screen for handheld browsing.")
+            Text("Apps → YouTube, Anime, or More → Web opens two views of one page. Find searches, Tab switches pages and Apps returns. Pinch to click or hold and swipe to scroll. Phone switches the same page to touch. Use VR to return. Check both images before mounting. Exit if either eye is blank.")
             Text("Apps → Cinema blends your room with a scene in 25% steps. Keys edits your floating note. Draw with a held pinch. Play switches between pointing and pinch games. More → Reset restores window positions. Anime opens Crunchyroll. Remove the viewer to use login forms or choose files.")
             Text("Tap away from the dock to hide or reveal it. Double-tap to recenter. Hold the screen to exit. Move follows your aim until you tap again. It moves the clock when visible, otherwise the movie.")
             Text("DualShock 4 • D-pad up opens Apps. Left and right adjust immersion. Left stick aims, × selects or toggles ink, ○ closes tools, △ recenters, □ plays or pauses. L1 and R1 resize. Options exits.")

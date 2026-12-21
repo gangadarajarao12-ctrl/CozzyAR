@@ -104,7 +104,7 @@ final class Workspace {
 
 extension Studio {
     func chooseScene(_ key:String) {
-        let worlds = ["Orbit","Void","Sunset","Lake","Moon","Forest","Theater"]
+        let worlds = Placement.scenes
         if key == "Room" || key == "Less" || key == "More" {
             guard tracking.useAR else { ui.tell("Enable camera in Hands"); return }
             ui.cover = key == "Room" ? 0 : max(0,min(1,ui.cover+(key == "More" ? 0.25 : -0.25)))
@@ -114,6 +114,8 @@ extension Studio {
             ui.transition = next == ui.source ? 1 : 0
             ui.cover = 1
         }
+        ui.layout.scene = worlds[ui.world]
+        ui.layout.mix = ui.cover
         ui.layout.immersive = ui.world == 2 ? ui.cover : 0
         ui.sceneName = ui.cover == 0 ? "Room" : worlds[ui.world]
         space = ui.cover == 0 ? .real : (ui.world == 1 ? .dark : .orbit)
@@ -200,10 +202,20 @@ extension Studio {
         ui.note = UserDefaults.standard.string(forKey:"memo") ?? ""
         ui.sceneName = space.rawValue
         if !practice && !grid {
-            ui.world = space == .dark ? 1 : (ui.layout.immersive == 1 && space == .orbit ? 2 : 0)
-            ui.cover = space == .real ? 0 : 1
+            if !overrideScene && ui.layout.scene != nil {
+                let restored = ui.layout.restored(camera:handOn || lens.mesh || space == .real)
+                ui.world = restored.world
+                ui.cover = restored.cover
+                space = ui.cover == 0 ? .real : (ui.world == 1 ? .dark : .orbit)
+            } else {
+                ui.world = space == .dark ? 1 : (!overrideScene && ui.layout.immersive == 1 && space == .orbit ? 2 : 0)
+                ui.cover = space == .real ? 0 : 1
+                ui.layout.scene = Placement.scenes[ui.world]
+                ui.layout.mix = ui.cover
+            }
+            overrideScene = false
             ui.blend = ui.cover
-            if ui.world == 2 { ui.sceneName = "Sunset" }
+            ui.sceneName = ui.cover == 0 ? "Room" : Placement.scenes[ui.world]
             if showAlbum && !streaming && !photos.isEmpty {
                 show(.gallery)
                 showAlbum = false
@@ -328,9 +340,9 @@ extension Studio {
         }
         let art = renderer?.hands
         art?.segments.removeAll(keepingCapacity:true)
-        if seen && (ui.bones || practice) {
+        if browser == nil && seen && (ui.bones || practice) {
             let wire = practice || ui.blend < 0.12
-            let amount:Float = practice ? 1 : (wire ? 0 : min(1,ui.blend*1.42))
+            let amount:Float = practice ? 1 : (wire ? 0.70 : max(0.70,min(1,ui.blend*1.42)))
             art?.add(pose,tracking.pinched,amount,wire)
             art?.add(tracking.secondary,false,amount,wire)
         }
@@ -344,7 +356,7 @@ extension Studio {
                 ui.handPoint = nil
                 ui.movingPanel = nil
             }
-            if seen, now-pose.stamped[8] < 0.135, let pt = pose.rendered[8], tracking.lastSign != .fist {
+            if seen, now-pose.stamped[8] < gestureTimeout, let pt = pose.rendered[8], tracking.lastSign != .fist {
                 let clipped = simd_clamp(pt,Point2(repeating:-0.72),Point2(repeating:0.72))
                 let lock = tracking.closing || ui.pendingPinch
                 if lock && ui.latched == nil && (ui.highlight != nil || focused != nil || streaming || browser != nil) {
@@ -360,6 +372,7 @@ extension Studio {
                 pointer *= exp(-dt*10)
             }
         }
+        if browser?.phone == true { ui.poseCommand = nil; ui.pendingPinch = false }
         if !practice, let sign = ui.poseCommand {
             ui.poseCommand = nil
             ui.pendingPinch = false
@@ -423,7 +436,7 @@ extension Studio {
         ui.dim += ((dimming ? Float(0.57) : 0)-ui.dim)*min(1,dt*4)
         if ui.surface != .none {
             let point = toolPoint(hit,ray:ray)
-            let i = ui.keys.firstIndex { $0.contains(point) }
+            let i = ui.aimIsLive ? ui.keys.firstIndex { $0.contains(point) } : nil
             if ui.highlight != i {
                 ui.highlight = i
                 ui.hoverSince = now
@@ -486,7 +499,7 @@ extension Studio {
         }
         if ui.dirty && ui.surface != .none {
             ui.dirty = false
-            renderer?.setImage(Glass.panel(ui),9)
+            renderer?.setPanel(ui)
         }
     }
 }
@@ -546,8 +559,11 @@ extension Studio {
         tap("Reset")
         precondition(lens.viewer.centers() == eyeCenters && lens.viewer.warp == warp)
         show(.ring)
+        if let jpg = Renderer.backdrop?.jpegData(compressionQuality:0.75) {
+            guard let pixels = DesktopLink.decodeJPEG(jpg),renderer?.use(pixels,1,.bgra8Unorm) == true else { fatalError("PC texture") }
+        } else { fatalError("JPEG fixture") }
         let dir = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
-        try? "PASS controls, notes, game modes, objects, cinema, double pinch, alignment".write(to:dir.appendingPathComponent("workspace-result"),atomically:true,encoding:.utf8)
+        try? "PASS controls, notes, game modes, objects, cinema, double pinch, alignment, PC JPEG texture".write(to:dir.appendingPathComponent("workspace-result"),atomically:true,encoding:.utf8)
     }
 }
 #endif

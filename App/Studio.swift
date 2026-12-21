@@ -93,26 +93,113 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
     var barShown:Bool { dock && !moving && ui.surface == .none }
     var requested = false
 
+    var overrideScene = false
+    private var gate = FrameGate()
+    private var exposure = -1.0
+    private var cover:UILabel?
+    private var intervals = Timings(), frameAge = Timings(), commandAge = Timings()
+    private var lastShown = 0.0
+    private var stalls = 0
+    private var report = false
+
+    func cancelGesture() {
+        releaseRemote()
+        browser?.cancelGesture()
+        ui.latched = nil
+        ui.pendingPinch = false
+        ui.poseCommand = nil
+        ui.movingPanel = nil
+        ui.lastTap = nil
+        ui.pointerDown = false
+        ui.drawing = false
+        ui.highlight = nil
+        ui.handPoint = nil
+        ui.lastKey = nil
+        ui.lastSlot = nil
+        focused = nil
+        gazeStart = 0
+    }
+    private func cameraLive(_ view:MTKView, _ now:Double, _ stamp:Double?) -> Bool {
+        guard tracking.useAR else { return true }
+        if tracking.ready, stamp == exposure { return cover == nil }
+        if let stamp { exposure = stamp }
+        switch gate.step(fresh:tracking.ready,now:now) {
+        case .expired:
+            leave("Camera stopped updating. Check the rear camera and light before restarting.")
+            return false
+        case .waiting:
+            if cover == nil {
+                tracking.setPaused(true)
+                if now-began > 0.5 { stalls += 1 }
+                let label = UILabel(frame:view.bounds)
+                label.backgroundColor = .black
+                label.textColor = .white
+                label.textAlignment = .center
+                label.text = "Camera paused     •     Hold to exit"
+                label.isUserInteractionEnabled = true
+                view.addSubview(label)
+                cover = label
+            }
+            if GCController.controllers().first?.extendedGamepad?.buttonMenu.isPressed == true { leave() }
+            return false
+        case .live:
+            tracking.setPaused(false)
+            cover?.removeFromSuperview()
+            cover = nil
+            return true
+        }
+    }
+    private func recordExit(_ message:String) {
+        let d = UserDefaults.standard
+        let reason:String
+        if message.isEmpty { reason = "Closed normally" }
+        else if message.hasPrefix("Camera") { reason = "Camera unavailable" }
+        else if message.hasPrefix("Audio") { reason = "Audio interruption" }
+        else if message.hasPrefix("App") { reason = "App inactive" }
+        else if message.contains("cool") { reason = "Temperature" }
+        else if message.contains("break") { reason = "Break reminder" }
+        else { reason = streaming ? "PC connection" : "Playback or display error" }
+        d.set(reason,forKey:"lastExit6")
+        guard report else { return }
+        let text = """
+        Median / 95th / 99th percentile (samples)
+        Metal frame interval   \(intervals.summary)
+        Exposure to display   \(frameAge.summary)
+        Vision work   \(tracking.visionDuration.summary)
+        Exposure to hand result   \(tracking.scanDelay.summary)
+        Exposure to pinch   \(commandAge.summary)
+        PC decode   \(pc.decodeTimes.summary)
+        Scans \(tracking.scans) · no match \(tracking.lost) · stale \(tracking.stale) · busy \(tracking.busySkips)
+        Hand changes \(tracking.swaps) · camera stalls \(stalls) · limited \(tracking.limitedCount)
+        GPU skips \(renderer?.skipped ?? 0) · PC skips \(pc.skips)
+        Turn peak \(Int(tracking.peakTurn))° · ending yaw \(Int(tracking.heading))°
+        """
+        d.set(text,forKey:"timing6")
+    }
     override init() {
         super.init()
+        tracking.cancelInput = { [weak self] in self?.cancelGesture() }
         tracking.select = { [weak self] in
             guard let self, self.active else { return }
             self.lastPinch = CACurrentMediaTime()
+            if self.report { self.commandAge.add(self.lastPinch-self.tracking.lastHand) }
             if !self.practice { self.ui.pendingPinch = true }
         }
         tracking.signalPose = { [weak self] sign in self?.ui.poseCommand = sign }
         tracking.zoom = { [weak self] ratio in
-            guard let self, self.active, !self.practice else { return }
+            guard let self, self.active, !self.practice, self.browser == nil else { return }
             if ratio != 1 { self.resizeActive(ratio) }
         }
         tracking.interruption = { [weak self] in self?.leave("Camera tracking stopped. Check permissions and try again.") }
         NotificationCenter.default.addObserver(self,selector:#selector(interrupted),name:UIApplication.willResignActiveNotification,object:nil)
         NotificationCenter.default.addObserver(self,selector:#selector(interrupted),name:AVAudioSession.interruptionNotification,object:nil)
     }
-    @objc func interrupted() {
+    @objc func interrupted(_ notification:Notification) {
+        let audio = notification.name == AVAudioSession.interruptionNotification
+        if audio && notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.ended.rawValue { return }
         DispatchQueue.main.async { [weak self] in
             self?.requested = false
-            self?.leave("")
+            self?.leave(audio ? "Audio interrupted. Reopen when ready." : "App became inactive. Reopen when seated.")
         }
     }
     func load(_ url:URL) {
@@ -188,9 +275,17 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         tracking.stationary = lens.viewer.still
 
         if test { tracking.stop() } else {
-            tracking.start(hands:handOn,room:check || space == .real,mesh:!check && lens.mesh)
+            tracking.start(hands:handOn,room:check || ui.cover < 1,mesh:!check && lens.mesh)
         }
         began = CACurrentMediaTime()
+        gate = FrameGate()
+        stalls = 0
+        exposure = -1
+        lastShown = 0
+        intervals = Timings()
+        commandAge = Timings()
+        frameAge = Timings()
+        report = UserDefaults.standard.bool(forKey:"diagnostics6")
         lastFrame = began
         held.removeAll()
         pointer = .zero
@@ -200,6 +295,10 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
     func leave(_ message:String = "") {
         guard active else { return }
         active = false
+        cover?.removeFromSuperview()
+        cover = nil
+        cancelGesture()
+        recordExit(message)
         if !grid && !practice {
             ui.layout.rememberClock = clock
             ui.layout.save(movie:hasMain)
@@ -229,7 +328,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
     }
     func press() {
         let now = CACurrentMediaTime()
-        guard active && now-lastInput > 0.26 else { return }
+        guard active && cover == nil && now-lastInput > 0.26 else { return }
         lastInput = now
         if grid || practice { leave(); return }
         if let browser { browser.select(); return }
@@ -318,7 +417,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         edge(pad.rightShoulder,"r"){ resizeActive(1.1) }
     }
     func updateDock(_ hit:SIMD2<Float>,now:Double) -> Float {
-        if moving {
+        if moving && ui.aimIsLive {
             if movingClock { placePanel(.time,drag.place(widget,at:hit)) }
             else { placePanel(.movie,drag.place(screen,at:hit)) }
         }
@@ -330,7 +429,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         else if cinema.video != nil && !streaming {
             actions = [.back,cinema.player.rate > 0 ? .pause : .play,.forward,.speed,.caption,.tools,.exit]
         } else { actions = [.apps,.space,.clock,.tools,.center,.hide,.exit] }
-        let index = barShown ? aimSlot(x:hit.x,y:hit.y-slotY,count:actions.count) : nil
+        let index = barShown && ui.aimIsLive ? aimSlot(x:hit.x,y:hit.y-slotY,count:actions.count) : nil
         if let index { ui.lastSlot = (index,now) }
         var progress:Float = 0
         if focused != index { focused = index; gazeStart = now; stationary = false }
@@ -382,16 +481,14 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         let size = viewport((view.window?.screen ?? UIScreen.main).nativeBounds.size,scale:scale)
         if view.drawableSize != size { view.drawableSize = size }
         let dt = Float(min(0.05,max(0,now-lastFrame)))
-        if !practice { controls(dt) }
-        else if GCController.controllers().first?.extendedGamepad?.buttonMenu.isPressed == true { leave(); return }
         lastFrame = now
-        guard active else { return }
         // Both projection and passthrough must describe this exact exposure.
         let cameraFrame = tracking.camera
         if !grid { tracking.update(cameraFrame) }
-        if tracking.useAR && !tracking.ready && now-began > 4 {
-            leave("The camera stopped updating. Remove the headset and check the camera."); return
-        }
+        guard cameraLive(view,now,cameraFrame?.timestamp) else { return }
+        if !practice { controls(dt) }
+        else if GCController.controllers().first?.extendedGamepad?.buttonMenu.isPressed == true { leave(); return }
+        guard active else { return }
         preparePointer(now,dt)
         #if targetEnvironment(simulator)
         if let simulated = ui.demo {
@@ -425,7 +522,7 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
             updateGlass(now:now)
         }
         if streaming {
-            if let frame = pc.consume() { renderer.setImage(frame,1); hasTexture = true }
+            if let frame = pc.consume(), renderer.use(frame,1,.bgra8Unorm) { hasTexture = true }
             if now-pc.last > (pc.vr ? 20 : 7) { leave("No desktop frames received. Check the PC stream and Wi-Fi."); return }
         } else if !grid && !practice && cinema.tick(renderer:renderer) { hasTexture = true }
         var environment: Float = !tracking.room && space == .orbit ? 0 : 1
@@ -447,6 +544,9 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
                 else { message = tracking.coach.instruction(now) + stats }
             }
             else if now < ui.hintUntil { message = ui.hint }
+            else if handOn && tracking.visionError { message = "Hand detection unavailable" }
+            else if handOn && ui.fingers && !ui.aimIsLive { message = tracking.primary.alpha > 0 ? "Aim lost  •  Show your index finger" : "Show your hand  •  Rear camera" }
+            else if handOn && visible && !tracking.canPinch { message = "Aiming  •  Show thumb and index" }
             else if ui.isRing { message = "Choose an app  •  Fist to close" }
             else if ui.surface == .game { message = ui.round.night ? "Pinch the shadow in your beam" : ui.round.beat ? "Pinch the moving light" : "Point at a star to pop it" }
             else if ui.surface == .gallery { message = "Photos   •   \(ui.photoIndex+1) of \(ui.photos.count)" }
@@ -521,6 +621,15 @@ final class Studio: NSObject, ObservableObject, MTKViewDelegate {
         p.append(SIMD4(slot,slotY,focused == nil ? 0:1,0))
         p.append(SIMD4(ui.surface == .game && ui.round.night ? 1:0,Float(now-ui.round.spawn),0,0))
         p.append(SIMD4(pc.vr && hasTexture ? 1:0,0,0,0))
+        if report {
+            let start = began, stamp = cameraFrame?.timestamp
+            renderer.presented = { [weak self] t in
+                guard let self, self.active, self.began == start, t > self.lastShown else { return }
+                if self.lastShown > 0 { self.intervals.add(t-self.lastShown) }
+                self.lastShown = t
+                if let stamp { self.frameAge.add(t-stamp) }
+            }
+        }
         renderer.draw(view,p)
     }
 }
