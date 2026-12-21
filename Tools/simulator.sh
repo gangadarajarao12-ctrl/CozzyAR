@@ -4,6 +4,11 @@ cd "$(dirname "$0")/.."
 udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; ds=json.load(sys.stdin)["devices"]; phones=[d for k,v in ds.items() if "iOS" in k for d in v if "iPhone" in d["name"]]; print(next((d for d in phones if "Pro Max" in d["name"]),phones[0])["udid"])')"
 xcrun simctl boot "$udid" || true
 xcodebuild -project CozzyAR.xcodeproj -target CozzyAR -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES SYMROOT="$PWD/build/sim" OBJROOT="$PWD/build/simobj" -quiet build
+xcrun otool -L build/sim/Debug-iphonesimulator/CozzyAR.app/CozzyAR > build/sim-dependencies.txt
+if grep -Fq '/usr/lib/swift/libswiftWebKit.dylib' build/sim-dependencies.txt; then
+    echo "Unexpected simulator WebKit overlay dependency"
+    exit 1
+fi
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" build/sim/Debug-iphonesimulator/CozzyAR.app
 diagnose() {

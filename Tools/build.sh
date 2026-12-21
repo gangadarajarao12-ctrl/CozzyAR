@@ -17,6 +17,12 @@ ditto build/products/Release-iphoneos/CozzyAR.app build/Payload/CozzyAR.app
 test -x build/Payload/CozzyAR.app/CozzyAR
 test -f build/Payload/CozzyAR.app/Scene.metal.txt
 test -f build/Payload/CozzyAR.app/Orbit.png
+xcrun otool -L build/Payload/CozzyAR.app/CozzyAR > build/dependencies.txt
+if grep -Fq '/usr/lib/swift/libswiftWebKit.dylib' build/dependencies.txt; then
+    echo "Unexpected WebKit overlay dependency. Check the deployment runtime."
+    exit 1
+fi
+echo "PASS no Swift WebKit overlay dependency"
 cd build
 /usr/bin/ditto -c -k --keepParent Payload CozzyAR.ipa
 unzip -t CozzyAR.ipa

@@ -165,6 +165,7 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         b.setTitleColor(selected ? .black:.white,for:.normal)
     }
     private func switchTab(_ i:Int) {
+        playRequest += 1
         cancelGesture()
         keyboard.isHidden = true
         if !tabs.isEmpty {
@@ -348,22 +349,39 @@ final class WebDesk:NSObject, WKNavigationDelegate {
             prompt.text = typed
         }
     }
+    private var playRequest = 0
     private func toggleVideo(_ done:((String)->Void)? = nil) {
         let web = page
-        web.callAsyncJavaScript("""
-        const videos = Array.from(document.querySelectorAll('video'));
-        const v = videos.find(x => !x.paused) || videos.sort((a,b)=>b.clientWidth-a.clientWidth)[0];
-        if (!v) return "Use Phone for this player";
-        try {
-            if(!v.paused) {v.pause();return "Paused";}
-            v.playsInline=true;
-            await v.play();return "Playing";
-        } catch {return "Play blocked · Try Phone";}
-        """,arguments:[:],in:nil,in:.page) { [weak self,weak web] result in
-            guard let self, web === self.page else { return }
-            let status = (try? result.get()) as? String ?? "Use Phone for this player"
+        playRequest += 1
+        let request = playRequest
+        // Keep the same WebKit entry point used for page selection. A play
+        // request can be refused asynchronously, so check actual video state.
+        web.evaluateJavaScript("""
+        (() => {
+            const videos = Array.from(document.querySelectorAll('video'));
+            const v = videos.find(x => !x.paused) || videos.sort((a,b)=>b.clientWidth-a.clientWidth)[0];
+            if (!v) return "Use Phone for this player";
+            try {
+                if(!v.paused) {v.pause();return "Paused";}
+                v.playsInline=true;
+                v.play().catch(()=>{});
+                return "Starting…";
+            } catch {return "Play blocked · Try Phone";}
+        })()
+        """) { [weak self,weak web] value,_ in
+            guard let self, let web, web === self.page, self.playRequest == request else { return }
+            let status = value as? String ?? "Use Phone for this player"
             self.message(status)
-            done?(status)
+            guard status == "Starting…" else { done?(status); return }
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.85) { [weak self,weak web] in
+                guard let self, let web, web === self.page, self.playRequest == request else { return }
+                web.evaluateJavaScript("Array.from(document.querySelectorAll('video')).some(v=>!v.paused&&!v.ended)") { [weak self,weak web] value,_ in
+                    guard let self, web === self.page, self.playRequest == request else { return }
+                    let result = value as? Bool == true ? "Playing" : "No playback · Try Phone"
+                    self.message(result)
+                    done?(result)
+                }
+            }
         }
     }
     func scroll(_ direction:Int) {
@@ -446,6 +464,7 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         studio?.show(.ring)
     }
     func stop() {
+        playRequest += 1
         for web in tabs {
             web.pauseAllMediaPlayback(completionHandler:nil)
             web.navigationDelegate = nil
