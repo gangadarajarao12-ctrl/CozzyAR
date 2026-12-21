@@ -163,8 +163,10 @@ struct StarRound {
         let age = Float(now-spawn)
         if !beat { target.y = -0.205 + age*(0.19 + Float(min(points,20))*0.007) }
         if night {
-            target.x = Float(cos(Double(sequence)*2.4+age*0.62))*0.29
-            target.y = Float(sin(Double(sequence)*1.7+age*1.15))*0.15
+            let phaseX:Float = Float(sequence)*2.4 + age*0.62
+            let phaseY:Float = Float(sequence)*1.7 + age*1.15
+            target.x = cosf(phaseX)*0.29
+            target.y = sinf(phaseY)*0.15
         }
         if target.y > 0.27 || (beat && age > (night ? 2.4 : 1.65)) {
             misses += 1
