@@ -15,10 +15,16 @@ final class WebDesk:NSObject, WKNavigationDelegate {
     private let cursor = UIView()
     private let trace = CAShapeLayer()
     private var scrollStart:CGFloat = 0
+    private var scrollDelta:CGFloat = 0
+    private var scrolling = false
+    private var scrollVersion = 0
     private(set) var phone = false
     private var phoneButton = UIButton(type:.custom)
     func contains(_ view:UIView?) -> Bool { view?.isDescendant(of:panel) == true }
     func cancelGesture() {
+        scrollDelta = 0
+        scrolling = false
+        scrollVersion += 1
         down = nil
         swiping = false
         if let hover { style(hover,false) }
@@ -254,9 +260,25 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         feed(1,-0.24); feed(0.1,-0.21); feed(0.1,-0.18)
         studio.pointer.y = 0.08
         feed(0.1,-0.15)
-        let scrolled = page.scrollView.contentOffset.y > 20
+        let dragged = swiping
         feed(1,-0.12)
-        page.scrollView.contentOffset = .zero
+        webView.evaluateJavaScript("(() => { const y=window.scrollY; window.scrollTo(0,0); return y; })()") { [weak self] value,_ in
+            guard let self else { return }
+            let offset = (value as? NSNumber)?.doubleValue ?? 0
+            self.testClick(webView,studio:studio,dragged:dragged,offset:offset)
+        }
+    }
+    private func testClick(_ webView:WKWebView,studio:Studio,dragged:Bool,offset:Double) {
+        let t = CACurrentMediaTime()
+        studio.ui.controllerUntil = t+0.5
+        func feed(_ gap:Float, _ seconds:Double) {
+            var joints = [Point2?](repeating:nil,count:21)
+            joints[0] = Point2(0,-0.16)
+            joints[5] = .zero
+            joints[8] = .zero
+            studio.tracking.observe([HandSample(joints:joints,gap:gap)],pair:nil,at:t+seconds)
+            update(studio,now:t+seconds)
+        }
         studio.pointer = .zero
         feed(1,-0.10); feed(0.1,-0.07); feed(0.1,-0.04)
         precondition(down != nil)
@@ -265,7 +287,7 @@ final class WebDesk:NSObject, WKNavigationDelegate {
             guard let self, value as? Int == 1 else { return }
             let docs = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
             let check = docs.appendingPathComponent("web-check")
-            let result = "PASS interactive web, single pinch click, Find, Go URL, Back, tabs, Phone, error feedback | scroll "+String(scrolled)
+            let result = "PASS interactive web, single pinch click, Find, Go URL, Back, tabs, Phone, error feedback | scroll "+String(dragged && offset > 20)+" drag "+String(dragged)+" px "+String(offset)
             try? result.write(to:check,atomically:true,encoding:.utf8)
             self.toggleVideo { play in
                 self.toggleVideo { pause in
@@ -385,9 +407,47 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         }
     }
     func scroll(_ direction:Int) {
-        let v = page.scrollView
-        let bottom = max(0,v.contentSize.height-v.bounds.height)
-        v.setContentOffset(CGPoint(x:0,y:min(bottom,max(0,v.contentOffset.y+CGFloat(direction)*160))),animated:true)
+        queueScroll(CGFloat(direction)*160)
+    }
+    // A site can put its entire feed in an inner scrolling element. Resolve
+    // that target in the document and coalesce motion while WebKit is busy.
+    private func queueScroll(_ delta:CGFloat) {
+        guard delta.isFinite else { return }
+        scrollDelta = min(640,max(-640,scrollDelta+delta))
+        guard !scrolling, abs(scrollDelta) >= 1 else { return }
+        let dy = Int(scrollDelta.rounded())
+        scrollDelta -= CGFloat(dy)
+        let version = scrollVersion
+        let origin = down ?? CGPoint(x:219,y:153)
+        let x = Int(origin.x), y = Int(origin.y-40)
+        scrolling = true
+        page.evaluateJavaScript("""
+        (() => {
+            const k=window.visualViewport?.scale||1;
+            let node=document.elementFromPoint(\(x)/k,\(y)/k);
+            const amount=\(dy)/k;
+            while (node && node!==document.body && node!==document.documentElement) {
+                if (node.scrollHeight > node.clientHeight+1 &&
+                    /auto|scroll|overlay/.test(getComputedStyle(node).overflowY)) {
+                    const prior=node.scrollTop;
+                    node.scrollBy({top:amount,behavior:'instant'});
+                    if (node.scrollTop!==prior) return true;
+                }
+                node=node.parentElement;
+            }
+            window.scrollBy({top:amount,behavior:'instant'});
+            return true;
+        })()
+        """) { [weak self] _,error in
+            guard let self, self.scrollVersion == version else { return }
+            self.scrolling = false
+            if error != nil {
+                let v = self.page.scrollView
+                let limit = max(0,v.contentSize.height-v.bounds.height)
+                v.contentOffset.y = min(limit,max(0,v.contentOffset.y+CGFloat(dy)))
+            }
+            self.queueScroll(0)
+        }
     }
     private func activate(_ location:CGPoint) {
         let x = Int(location.x), y = Int(location.y)
@@ -439,7 +499,7 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         if studio.ui.pendingPinch {
             studio.ui.pendingPinch = false
             if hover != nil { select(); return }
-            if keyboard.isHidden { down = point; scrollStart = page.scrollView.contentOffset.y; swiping = false }
+            if keyboard.isHidden { down = point; scrollStart = point.y; swiping = false }
         }
         if let anchor = down {
             let tracking = studio.tracking
@@ -452,10 +512,9 @@ final class WebDesk:NSObject, WKNavigationDelegate {
                 }
             } else if swiping || abs(y-anchor.y)>14 {
                 swiping = true
-                let v = page.scrollView
-                let delta = (anchor.y-y)*1.65
-                let bottom = max(0,v.contentSize.height-v.bounds.height)
-                v.contentOffset = CGPoint(x:0,y:min(bottom,max(0,scrollStart+delta)))
+                let delta = (scrollStart-y)*1.65
+                scrollStart = y
+                queueScroll(delta)
             }
         }
     }
@@ -464,6 +523,7 @@ final class WebDesk:NSObject, WKNavigationDelegate {
         studio?.show(.ring)
     }
     func stop() {
+        cancelGesture()
         playRequest += 1
         for web in tabs {
             web.pauseAllMediaPlayback(completionHandler:nil)

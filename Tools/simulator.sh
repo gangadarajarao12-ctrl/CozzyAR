@@ -45,12 +45,12 @@ for mode in apps movie grid offsets keys solids play photo ink theater skeleton 
     xcrun simctl io "$udid" screenshot "build/$mode.png"
     if [[ "$mode" == webtest ]]; then
         for wait in {1..12}; do
-            if [[ -e "$container/Documents/web-check" ]]; then break; fi
+            if grep -q "Local media" "$container/Documents/web-check" 2>/dev/null; then break; fi
             sleep 1
         done
         cat "$container"/Documents/web-check
         echo
-        grep -q "PASS interactive web" "$container"/Documents/web-check
+        grep -q "PASS interactive web.*scroll true.*Playing / Paused" "$container"/Documents/web-check
         xcrun simctl io "$udid" screenshot build/webtest.png
     fi
     if [[ "$mode" == apps ]]; then cat "$container"/Documents/workspace-result; fi
