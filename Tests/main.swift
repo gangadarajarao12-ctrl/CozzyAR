@@ -235,3 +235,64 @@ precondition(game.night && game.beat && game.points==1)
 game.restart(62,night:false)
 precondition(!game.night && !game.beat)
 print("PASS dwell lockout on loss, initial closed-hand lockout, head fallback, Night Watch")
+
+// Replay observations on the capture clock, independently of display ticks.
+var replayFailures = 0
+func verifyReplay(_ condition: Bool, _ label: String) {
+    if !condition { replayFailures += 1 }
+    print((condition ? "PASS " : "FAIL ") + label)
+}
+var openHand = HandSample(joints:Array(repeating:nil,count:21),gap:0.9)
+openHand.joints[0] = .zero
+openHand.joints[4] = Point2(-0.09,0.12)
+for digit in 0..<4 {
+    let base = 5+digit*4
+    let x = Float(digit)*0.03-0.045
+    for joint in 0..<4 {
+        openHand.joints[base+joint] = Point2(x,0.11+Float(joint)*0.038)
+    }
+}
+var occluded = openHand
+occluded.joints[9] = nil
+verifyReplay(occluded.sign == .palm,"palm survives a missing middle knuckle")
+for i in [8,12,16,20] { occluded.joints[i] = Point2(0,0.07) }
+occluded.gap = nil
+verifyReplay(occluded.sign == .fist,"fist survives a missing middle knuckle")
+var handReplay = HandMotion()
+handReplay.ingest(openHand,at:10)
+handReplay.tick(10.01,0.03)
+var missing = openHand
+missing.joints[0] = nil
+missing.joints[8] = nil
+missing.gap = nil
+for n in 1...6 {
+    let t = 10+Double(n)/30
+    handReplay.ingest(missing,at:t)
+    handReplay.tick(t+0.01,0.033)
+}
+verifyReplay(handReplay.rendered[0] != nil && handReplay.stamped[0] == 10,
+             "wrist occlusion keeps a visual hand without reporting a fresh wrist")
+verifyReplay(handReplay.rendered[8] == nil,"missing fingertip expires")
+handReplay.tick(10.306,0.033)
+// Repeat with a later final wrist observation relative to the last hand.
+var flicker = HandMotion()
+flicker.ingest(openHand,at:15)
+flicker.tick(15.01,0.03)
+flicker.ingest(missing,at:15.10)
+flicker.tick(15.16,0.03)
+let expired = flicker.rendered[8] == nil
+flicker.tick(15.22,0.03)
+verifyReplay(expired && flicker.rendered[8] == nil,"lost fingertip never flashes back during fade")
+var interruptedPinch = GestureCoach()
+interruptedPinch.pose(.palm,20)
+for i in 0..<4 { interruptedPinch.observe(0.26,at:20.1+Double(i)*0.034) }
+interruptedPinch.observe(0.85,at:20.26)
+for i in 0..<4 { interruptedPinch.observe(0.25,at:21+Double(i)*0.034) }
+verifyReplay(interruptedPinch.step == 1,"calibration requires one continuous pinch")
+interruptedPinch.pose(.fist,21.2)
+verifyReplay(!interruptedPinch.instruction(21.25).contains("Fist OK"),"coach rejects out-of-order gestures")
+var slowGrip = Grip()
+_ = slowGrip.sample(0.90,at:30)
+_ = slowGrip.sample(0.18,at:30.125)
+verifyReplay(slowGrip.sample(0.20,at:30.25),"intentional pinch works at eight scans per second")
+if replayFailures != 0 { print("Failed hand replays: \(replayFailures)"); exit(1) }
