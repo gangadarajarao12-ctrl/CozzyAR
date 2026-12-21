@@ -155,13 +155,16 @@ struct RoomPosition {
     private(set) var offset = SIMD3<Float>.zero
 
     mutating func update(_ position: SIMD3<Float>, reliable: Bool) {
-        guard reliable, simd_length_squared(position).isFinite else { return }
+        guard reliable, simd_length_squared(position).isFinite else {
+            // The first reliable frame after tracking loss defines a new
+            // origin, even if the correction is smaller than the jump limit.
+            previous = nil
+            return
+        }
         // Absorb a discontinuity in the tracking origin, preserving heading and
         // the last displayed location. Ordinary movement remains absolute.
-        if let previous, simd_distance(position,previous) > 0.18 {
+        if previous.map({ simd_distance(position,$0) > 0.18 }) ?? true {
             correction = position - offset
-        } else if previous == nil {
-            correction = position
         }
         previous = position
         offset = position - correction

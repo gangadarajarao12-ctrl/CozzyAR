@@ -23,7 +23,7 @@ final class Tracking: NSObject, ARSessionDelegate {
     func drawStep(_ now:Double,_ dt:Float) {
         primary.tick(now,dt)
         secondary.tick(now,dt)
-        if now-hand.lastGood > 0.145 && (hand.closed || hand.closing) {
+        if now-hand.lastGood > gestureTimeout && (hand.closed || hand.closing) {
             hand.release()
             closing = false
         }
@@ -119,11 +119,17 @@ final class Tracking: NSObject, ARSessionDelegate {
         if useAR {
             ready = false
             available = false
-            guard let frame, CACurrentMediaTime() - frame.timestamp < 0.30 else { return }
+            guard let frame, CACurrentMediaTime() - frame.timestamp < 0.30 else {
+                position.update(.zero,reliable:false)
+                return
+            }
             ready = true
             if case .normal = frame.camera.trackingState { available = true }
             hasDepth = frame.sceneDepth != nil
-            if case .notAvailable = frame.camera.trackingState { return }
+            if case .notAvailable = frame.camera.trackingState {
+                position.update(.zero,reliable:false)
+                return
+            }
             pose = frame.camera.transform
         } else if let att = motion.deviceMotion?.attitude {
             let m = att.rotationMatrix
@@ -174,7 +180,7 @@ final class Tracking: NSObject, ARSessionDelegate {
     func observe(_ readings:[HandSample], pair:Float?, at captured:Double) {
         samples = readings
         guard let sample = readings.first else {
-            if captured-lastHand > 0.145 {
+            if captured-lastHand > gestureTimeout {
                 hand.release()
                 closing = false
                 lastSign = .neutral

@@ -41,7 +41,7 @@ struct PoseHold {
     private var origin = Point2.zero
     mutating func update(_ next: PoseSign, point: Point2, now: Double) -> PoseSign? {
         if next == .neutral && now-last < 0.105 { return nil }
-        if sign != next || now-last > 0.19 || (!sent && simd_distance(point,origin) > 0.115) {
+        if sign != next || now-last > gestureTimeout || (!sent && simd_distance(point,origin) > 0.115) {
             sign = next
             origin = point
             sent = false

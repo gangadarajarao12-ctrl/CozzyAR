@@ -451,7 +451,7 @@ extension Studio {
             }
         }
         guard active else { return }
-        let heldPinch = tracking.usablePinch && now-tracking.lastHand < 0.145
+        let heldPinch = tracking.usablePinch && now-tracking.lastHand < gestureTimeout
         if ui.pointerDown && !heldPinch {
             ui.pointerDown = false
             ui.movingPanel = nil
