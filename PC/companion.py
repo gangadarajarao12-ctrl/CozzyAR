@@ -125,12 +125,16 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
                         ctl=Controls(WindowsInput(target))
                         inputs=threading.Thread(target=ctl.pump,args=(ws,ended,stop),daemon=True)
                         inputs.start()
+                    deadline = time.monotonic()
                     while not stop.is_set() and not ended.is_set():
-                        t = time.monotonic()
                         frame = screen.grab(target)
                         image = Image.frombytes("RGB",frame.size,frame.bgra,"raw","BGRX")
                         ws.send(jpg(image))
-                        stop.wait(max(0,1/30-(time.monotonic()-t)))
+                        # Short Event.wait calls can round up to a full Windows timer tick.
+                        # Sleep to the next frame, without sending a burst after stalls.
+                        now = time.monotonic()
+                        deadline = max(deadline + 1/30, now)
+                        time.sleep(deadline-now)
             finally:
                 ended.set()
                 if thread: thread.join(1)

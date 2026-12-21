@@ -68,7 +68,7 @@ def run_vr(ws,ended,stop,jpg,ipd=63):
             if frame:
                 ws.send(jpg(frame,True))
                 sent=t
-                ended.wait(max(0,1/60-(time.monotonic()-t)))
+                time.sleep(max(0,1/60-(time.monotonic()-t)))
             elif t-sent>0.55:
                 # A neutral binocular placeholder makes loss of compositor output visible.
                 from PIL import ImageDraw
