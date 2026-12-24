@@ -26,7 +26,11 @@ final class HandEye: @unchecked Sendable {
     private var busy = false, last = 0.0, lastFound = 0.0, run = 0
     private var ready:Result?
     private var failed = false
-    var hot = false
+    private var isHot = false
+    var hot:Bool {
+        get { lock.lock(); defer { lock.unlock() }; return isHot }
+        set { lock.lock(); isHot = newValue; lock.unlock() }
+    }
     /// Set while a PC code should be looked for. Called on the main thread.
     var code:((String)->Void)? { get { lock.lock(); defer { lock.unlock() }; return seen } set { lock.lock(); seen = newValue; lock.unlock() } }
     private var seen:((String)->Void)?
@@ -42,7 +46,7 @@ final class HandEye: @unchecked Sendable {
         let t = frame.timestamp
         lock.lock()
         // Look less often when there is no hand or the phone is warm.
-        let every = hot ? 0.060 : (t-lastFound > 4 ? 0.060 : 0.030)
+        let every = isHot ? 0.060 : (t-lastFound > 4 ? 0.060 : 0.030)
         guard t-last >= every else { lock.unlock(); return }
         guard !busy else { lock.unlock(); Report.shared.skip(); return }
         busy = true; last = t

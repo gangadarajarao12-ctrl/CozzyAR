@@ -256,9 +256,10 @@ import SwiftUI
         }
     }
     private func close(_ id:Int) {
-        if desk[id]?.cinema != nil { desk.dimGoal = 0 }
+        let wasCinema = desk[id]?.cinema != nil
         if typingInto == id { typingInto = nil; for w in desk.wins where w.kind == .keyboard { desk.close(w.id) } }
         desk.close(id); web.close(id); unpin(id)
+        if wasCinema { desk.dimGoal = desk.apps.contains { $0.cinema != nil } ? 1 : 0 }
     }
     /// Opens a window that should exist only once, or brings it here.
     private func single(_ kind:Kind,_ half:V2,_ spots:[Spot],_ view:Area? = nil) {

@@ -297,6 +297,7 @@ struct Desk {
     /// Lines everything up in front of the viewer, for lying down or changing seats.
     mutating func bringAll(head:Pose) -> [Int] {
         var ids:[Int] = [], n = 0
+        let leavingCinema = wins.contains { $0.shown && $0.cinema != nil }
         for i in wins.indices where wins[i].shown && wins[i].kind != .launcher {
             if wins[i].kind == .keyboard { wins[i].shown = false; continue }
             let p = Desk.places[min(n,Desk.places.count-1)]; n += 1
@@ -304,6 +305,7 @@ struct Desk {
             wins[i].goal = Pose.facing(head,at:head.p+head.toward(p.0,p.1)*1.1)
             ids.append(wins[i].id)
         }
+        if leavingCinema { dimGoal = 0 }
         return ids
     }
     /// A big screen further away, with the room darkened. Again returns it to where it was.

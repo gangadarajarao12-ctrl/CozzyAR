@@ -27,5 +27,5 @@ shot games 12 --demo --games
 shot cinema 14 --demo --cinema
 shot grid 6 --grid
 shot offsets 6 --offsets
-python3 -m pip install --quiet --break-system-packages pillow || true
-python3 ../Tests/check_eyes.py build | tee build/eyes.txt || echo "Eye pictures need a look by hand" | tee -a build/eyes.txt
+python3 -m pip install --quiet --break-system-packages pillow
+python3 ../Tests/check_eyes.py build | tee build/eyes.txt
