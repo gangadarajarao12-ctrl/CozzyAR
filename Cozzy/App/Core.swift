@@ -169,26 +169,7 @@ struct HandTrack {
     func aim(before t:Double) -> V3 { trail.last(where:{ $0.0 <= t-0.10 })?.1 ?? trail.first?.1 ?? pointer(t) }
 }
 
-struct Panel {
-    var pose = Pose()                          // z points at the viewer
-    var half = V2(0.28,0.18)
-    static let button = (center:V2(0,-0.088), half:V2(0.17,0.044))
-    static let bar = (center:V2(0,-0.215), half:V2(0.075,0.009))
-    func hit(_ from:V3,_ direction:V3) -> V2? {
-        let slope = dot(direction,pose.z)
-        guard slope < -0.05 else { return nil }
-        let t = dot(pose.p-from,pose.z)/slope
-        guard t > 0.05 else { return nil }
-        let v = from+direction*t-pose.p
-        return V2(dot(v,pose.x),dot(v,pose.y))
-    }
-    enum Part { case nothing, glass, bar, button }
-    func part(_ p:V2) -> Part {
-        func inside(_ c:V2,_ h:V2,_ extra:Float) -> Bool { abs(p.x-c.x) < h.x+extra && abs(p.y-c.y) < h.y+extra }
-        if inside(Panel.button.center,Panel.button.half,0.016) { return .button }
-        if inside(Panel.bar.center,Panel.bar.half,0.022) { return .bar }
-        return inside(V2(0,0),half,0.012) ? .glass : .nothing
-    }
+extension Pose {
     /// A window at `p` that faces the viewer. Upright normally, aligned with the head when lying down.
     static func facing(_ head:Pose,at p:V3) -> Pose {
         let z = unit(head.p-p)
@@ -198,151 +179,406 @@ struct Panel {
         let x = unit(cross(up,z))
         return Pose(x:x,y:cross(z,x),z:z,p:p)
     }
-}
-
-/// The window and everything hands can do to it.
-struct Stage {
-    enum Event { case tap, placed, grabbed }
-    var panel = Panel()
-    private(set) var goal = Pose()
-    var destination:Pose { goal }
-    private(set) var following = true
-    private(set) var hover:Float = 0, press:Float = 0, barGlow:Float = 0, held:Float = 0
-    private(set) var cursor = V2(0,0), cursorOn:Float = 0
-    private(set) var palm:Float = 0, palmHand = 0
-    var dimmed = false
-    private(set) var dim:Float = 0
-
-    private var started = -1.0, last = -1.0, calm = 0.0, look = V3(0,0,-1)
-    private var owner:Int?, target = Panel.Part.nothing, dragging = false
-    private var shift = V3(0,0,0), origin = V3(0,0,0), grip = V2(0,0)
-    private var reach:Float = 1, handReach:Float?
-    private var palmSince:Double?, palmAt = V3(0,0,0), palmSpent = false
-    private var armed = -10.0, touching = false, touchedAt = -10.0
-
-    var busy:Bool { dragging || following }
-
-
-    /// Small corrections from the room tracker.
-    mutating func settle(_ p:V3) { if !busy { goal.p = p } }
-
-    mutating func step(_ t:Double,head:Pose,steady:Bool,hands:inout [HandTrack]) -> [Event] {
-        var events:[Event] = []
-        let dt = Float(min(0.1,max(0,last < 0 ? 0 : t-last)))
-        last = t
-        if started == -1 { started = t; look = head.forward; panel.pose = Panel.facing(head,at:head.p+head.forward); goal = panel.pose }
-
-        // The window stays in view until the head is still, then it belongs to the room.
-        let turn = len(head.forward-look)/max(0.001,dt)
-        look = head.forward
-        if following {
-            goal = Panel.facing(head,at:head.p+head.forward)
-            calm = steady && turn < 0.30 ? calm+Double(dt) : 0
-            if t-started > 4, calm > 0.7 { following = false; events.append(.placed) }
-        }
-
-        for i in hands.indices { hands[i].tick(t) }
-
-        // Pinch.
-        for i in hands.indices {
-            let h = hands[i]
-            let change = h.change
-            hands[i].change = .none
-            if change == .began, owner == nil, !following {
-                let ray = h.aim(before:t)
-                guard let p = panel.hit(head.p,ray) else { continue }
-                target = panel.part(p)
-                guard target != .nothing else { continue }
-                owner = i; origin = ray; grip = p
-                shift = ray-h.pointer(t)
-                reach = len(panel.pose.p+panel.pose.x*p.x+panel.pose.y*p.y-head.p)
-                handReach = h.depth
-                dragging = target != .button
-                if dragging { events.append(.grabbed) }
-            } else if owner == i, change == .ended || change == .lost {
-                if change == .ended, target == .button, !dragging { events.append(.tap) }
-                if dragging { events.append(.placed) }
-                owner = nil; target = .nothing; dragging = false
-            }
-        }
-        if let i = owner {
-            if !hands[i].alive(t) {
-                if dragging { events.append(.placed) }
-                owner = nil; target = .nothing; dragging = false
-            } else {
-                let ray = unit(hands[i].pointer(t)+shift)
-                if !dragging, len(ray-origin) > 0.06 { dragging = true; events.append(.grabbed) }
-                if dragging {
-                    var pull:Float = 1
-                    if let a = handReach, let b = hands[i].depth, a > 0.1 { pull = pow(b/a,1.5) }
-                    let far = min(3.5,max(0.40,reach*pull))
-                    let spot = head.p+ray*far
-                    let q = Panel.facing(head,at:spot-panel.pose.x*grip.x-panel.pose.y*grip.y)
-                    goal = q
-                }
-            }
-        }
-
-        // Pointing and touching.
-        var over = Panel.Part.nothing, seen = false
-        for i in hands.indices where hands[i].alive(t) && (owner == nil || owner == i) {
-            let h = hands[i]
-            let ray = owner == i ? unit(h.pointer(t)+shift) : h.pointer(t)
-            guard let p = panel.hit(head.p,ray) else { continue }
-            let part = panel.part(p)
-            guard part != .nothing else { continue }
-            if !seen { seen = true; over = part; cursor = cursorOn < 0.05 ? p : mix(cursor,p,ease(30,dt)) }
-            if owner == nil, !following, !h.pinch.closed, let d = h.tip, t-h.tipTime < 0.12 {
-                let tip = h.joints[Joint.indexTip].at(t)
-                let z = -head.local(tip).z
-                guard z > 0.2 else { continue }
-                let spot = head.p+tip*(d/z)
-                let gap = dot(spot-panel.pose.p,panel.pose.z)       // positive in front of the glass
-                let q = V2(dot(spot-panel.pose.p,panel.pose.x),dot(spot-panel.pose.p,panel.pose.y))
-                if gap > 0.030 { armed = gap < 0.20 ? t : armed; touching = false }
-                else if gap < 0.008, gap > -0.10, !touching, t-armed < 0.5, t-touchedAt > 0.45, panel.part(q) == .button {
-                    touching = true; touchedAt = t
-                    events.append(.tap)
-                }
-            }
-        }
-
-        // Hold an open palm still for a second to bring the window here.
-        palm = 0
-        let candidate = owner == nil && !following ? hands.indices.first(where:{ hands[$0].alive(t) && hands[$0].open }) : nil
-        if let i = candidate {
-            let c = hands[i].center
-            if palmSince == nil || len(c-palmAt) > 0.10 || palmHand != i { palmSince = t; palmAt = c; palmHand = i }
-            if !palmSpent {
-                palm = max(0,Float((t-palmSince!-0.35)/0.9))
-                if palm >= 1 {
-                    palmSpent = true; palm = 0
-                    goal = Panel.facing(head,at:head.p+head.forward)
-                    events.append(.placed)
-                }
-            }
-        } else { palmSince = nil; palmSpent = false }
-
-        if events.contains(.tap) { dimmed.toggle() }
-
-        // Animation.
-        let k = ease(dragging ? 22 : (following ? 5 : 9),dt)
-        panel.pose = Stage.blend(panel.pose,goal,k)
-        func go(_ v:inout Float,_ to:Float,_ rate:Float) { v += (to-v)*ease(rate,dt) }
-        go(&hover,over == .button ? 1 : 0,14)
-        go(&press,(owner != nil && target == .button && !dragging) || t-touchedAt < 0.14 ? 1 : 0,26)
-        go(&barGlow,over == .bar || dragging ? 1 : 0,14)
-        go(&held,dragging ? 1 : 0,12)
-        go(&cursorOn,seen ? 1 : 0,16)
-        go(&dim,dimmed ? 1 : 0,4)
-        return events
-    }
-
     static func blend(_ a:Pose,_ b:Pose,_ k:Float) -> Pose {
         let z = unit(mix(a.z,b.z,k)), y = mix(a.y,b.y,k)
         let x = unit(cross(y,z))
         return Pose(x:x,y:cross(z,x),z:z,p:mix(a.p,b.p,k))
     }
+    func toward(_ yaw:Float,_ pitch:Float) -> V3 { world(V3(sin(yaw)*cos(pitch),sin(pitch),-cos(yaw)*cos(pitch))) }
+}
+
+/// A button, in metres from the middle of its window.
+struct Spot { var id:String, c:V2, h:V2 }
+struct Area { var c:V2, h:V2 }
+enum Kind { case launcher, web, keyboard, memory, bubbles, pc }
+
+struct Win {
+    enum Part: Equatable { case nothing, glass, bar, view, spot(Int) }
+    let id:Int, kind:Kind
+    var half:V2, spots:[Spot], view:Area?
+    var pose = Pose(), goal = Pose()
+    var size:Float = 1, sizeGoal:Float = 1
+    var shown = true, alpha:Float = 0
+    var hover:Float = 0, press:Float = 0, bar:Float = 0, held:Float = 0, lit = 0
+    var cursor = V2(0,0), cursorOn:Float = 0
+    var cinema:(pose:Pose,size:Float)?
+    var barAt:V2 { V2(0,-half.y-0.032) }
+    static let barHalf = V2(0.075,0.008)
+
+    func hit(_ from:V3,_ direction:V3) -> (p:V2,t:Float)? {
+        let slope = dot(direction,pose.z)
+        guard slope < -0.05 else { return nil }
+        let t = dot(pose.p-from,pose.z)/slope
+        guard t > 0.05 else { return nil }
+        let v = from+direction*t-pose.p
+        return (V2(dot(v,pose.x),dot(v,pose.y))/size,t)
+    }
+    func part(_ p:V2) -> Part {
+        func inside(_ c:V2,_ h:V2,_ extra:Float) -> Bool { abs(p.x-c.x) < h.x+extra && abs(p.y-c.y) < h.y+extra }
+        let near = spots.indices.filter { inside(spots[$0].c,spots[$0].h,0.008) }.min { len(spots[$0].c-p) < len(spots[$1].c-p) }
+        if let near { return .spot(near) }
+        if let view, inside(view.c,view.h,0) { return .view }
+        if inside(barAt,Win.barHalf,0.022) { return .bar }
+        return inside(V2(0,0),half,0.010) ? .glass : .nothing
+    }
+    /// 0...1 across the content, from its top left corner.
+    func inView(_ p:V2) -> V2 {
+        guard let view else { return V2(0,0) }
+        let q = (p-view.c)/view.h*0.5
+        return V2(min(1,max(0,q.x+0.5)),min(1,max(0,0.5-q.y)))
+    }
+}
+
+/// Every window and everything hands can do to them.
+struct Desk {
+    enum Event: Equatable {
+        case tap(Int,String), click(Int,V2), dragBegan(Int,V2), drag(Int,V2,V2), dragEnded(Int,V2)
+        case placed(Int), grabbed(Int), air(V3), palm
+    }
+    private struct Grab {
+        enum Mode { case waiting, moving, scrolling }
+        let hand:Int, id:Int, part:Win.Part
+        var origin:V3, shift:V3, grip:V2, reach:Float, handReach:Float?
+        var mode = Mode.waiting, last:V2, sent = -10.0
+    }
+    static let limit = 8, dockID = 0
+    private(set) var wins:[Win]
+    private(set) var following = true
+    private(set) var palm:Float = 0, palmHand = 0
+    private(set) var dim:Float = 0
+    var dimGoal:Float = 0
+
+    private var next = 1, started = -1.0, last = -1.0, calm = 0.0, look = V3(0,0,-1)
+    private var grab:Grab?, resize:(hand:Int,spread:Float,size:Float)?
+    private var palmSince:Double?, palmAt = V3(0,0,0), palmSpent = false
+    private var armed = -10.0, touching = false, touchedAt = -10.0, touched = -1
+
+    init(dock:Win) { wins = [dock] }
+    func index(_ id:Int) -> Int? { wins.firstIndex { $0.id == id } }
+    subscript(id:Int) -> Win? { index(id).map { wins[$0] } }
+    mutating func change(_ id:Int,_ f:(inout Win)->Void) { if let i = index(id) { f(&wins[i]) } }
+    var apps:[Win] { wins.filter { $0.shown && $0.kind != .launcher && $0.kind != .keyboard } }
+
+    static let places:[(Float,Float)] = [(0,0),(-0.74,0),(0.74,0),(0,0.52),(-0.74,0.52),(0.74,0.52),(-1.48,0),(1.48,0)]
+    /// Opens in the first free place around the viewer.
+    mutating func open(_ kind:Kind,half:V2,spots:[Spot],view:Area? = nil,head:Pose) -> Int? {
+        guard apps.count < Desk.limit else { return nil }
+        var w = Win(id:next,kind:kind,half:half,spots:spots,view:view)
+        let used = apps.map { unit($0.goal.p-head.p) }
+        let d = Desk.places.map { head.toward($0.0,$0.1) }.first { d in used.allSatisfy { len($0-d) > 0.5 } } ?? head.forward
+        w.goal = Pose.facing(head,at:head.p+d*1.1)
+        w.pose = w.goal; w.pose.p += w.pose.z*(-0.12)
+        next += 1
+        wins.append(w)
+        return w.id
+    }
+    /// The keyboard sits below the window it types into, a little closer.
+    mutating func openKeyboard(under id:Int,half:V2,spots:[Spot],head:Pose) -> Int {
+        for i in wins.indices where wins[i].kind == .keyboard { wins[i].shown = false }
+        var w = Win(id:next,kind:.keyboard,half:half,spots:spots,view:nil)
+        let t = self[id]?.goal ?? Pose.facing(head,at:head.p+head.forward)
+        w.goal = Pose.facing(head,at:head.p+unit(unit(t.p-head.p)-t.y*0.46)*0.78)
+        w.pose = w.goal
+        next += 1
+        wins.append(w)
+        return w.id
+    }
+    mutating func close(_ id:Int) {
+        guard id != Desk.dockID else { return }
+        change(id) { $0.shown = false }
+        if grab?.id == id { grab = nil; resize = nil }
+    }
+    mutating func showDock(_ on:Bool,head:Pose) {
+        change(Desk.dockID) {
+            $0.shown = on
+            if on { $0.goal = Pose.facing(head,at:head.p+head.forward*0.85); if $0.alpha < 0.1 { $0.pose = $0.goal } }
+        }
+    }
+    /// Lines everything up in front of the viewer, for lying down or changing seats.
+    mutating func bringAll(head:Pose) -> [Int] {
+        var ids:[Int] = [], n = 0
+        for i in wins.indices where wins[i].shown && wins[i].kind != .launcher {
+            if wins[i].kind == .keyboard { wins[i].shown = false; continue }
+            let p = Desk.places[min(n,Desk.places.count-1)]; n += 1
+            if let c = wins[i].cinema { wins[i].sizeGoal = c.size; wins[i].cinema = nil }
+            wins[i].goal = Pose.facing(head,at:head.p+head.toward(p.0,p.1)*1.1)
+            ids.append(wins[i].id)
+        }
+        return ids
+    }
+    /// A big screen further away, with the room darkened. Again returns it to where it was.
+    mutating func cinema(_ id:Int,head:Pose) {
+        change(id) { w in
+            if let c = w.cinema { w.goal = c.pose; w.sizeGoal = c.size; w.cinema = nil }
+            else {
+                w.cinema = (w.goal,w.sizeGoal)
+                w.goal = Pose.facing(head,at:head.p+unit(w.goal.p-head.p)*2.4)
+                w.sizeGoal = 3.0
+            }
+        }
+        dimGoal = wins.contains { $0.shown && $0.cinema != nil } ? 1 : 0
+    }
+    /// Small corrections from the room tracker.
+    mutating func settle(_ id:Int,_ p:V3) {
+        guard grab?.id != id, !(id == Desk.dockID && following) else { return }
+        change(id) { $0.goal.p = p }
+    }
+    private func best(_ from:V3,_ ray:V3) -> (Int,V2,Win.Part)? {
+        var found:(Int,V2,Win.Part)?, near = Float.infinity
+        for (i,w) in wins.enumerated() where w.shown && w.alpha > 0.4 {
+            guard let h = w.hit(from,ray), h.t < near else { continue }
+            let part = w.part(h.p)
+            if part != .nothing { found = (i,h.p,part); near = h.t }
+        }
+        return found
+    }
+    private mutating func release(_ click:Bool,_ events:inout [Event]) {
+        guard let g = grab else { return }
+        grab = nil; resize = nil
+        guard let w = self[g.id] else { return }
+        switch g.mode {
+        case .moving: events.append(.placed(g.id))
+        case .scrolling: events.append(.dragEnded(g.id,w.inView(g.last)))
+        case .waiting:
+            guard click else { return }
+            if case .spot(let i) = g.part, i < w.spots.count { events.append(.tap(g.id,w.spots[i].id)) }
+            if g.part == .view { events.append(.click(g.id,w.inView(g.grip))) }
+        }
+    }
+
+    mutating func step(_ t:Double,head:Pose,steady:Bool,hands:inout [HandTrack]) -> [Event] {
+        var events:[Event] = []
+        let dt = Float(min(0.1,max(0,last < 0 ? 0 : t-last)))
+        last = t
+        if started < 0 { started = t; look = head.forward; showDock(true,head:head) }
+
+        // The first screen stays in view until the head is still, then it belongs to the room.
+        let turn = len(head.forward-look)/max(0.001,dt)
+        look = head.forward
+        if following {
+            wins[0].goal = Pose.facing(head,at:head.p+head.forward*0.95)
+            calm = steady && turn < 0.30 ? calm+Double(dt) : 0
+            if t-started > 4, calm > 0.7 { following = false; events.append(.placed(Desk.dockID)) }
+        }
+
+        for i in hands.indices { hands[i].tick(t) }
+        for i in hands.indices {
+            let h = hands[i], change = h.change
+            hands[i].change = .none
+            if change == .began, !following {
+                let ray = h.aim(before:t)
+                if let g = grab {
+                    // A second hand on the same window resizes it.
+                    if g.hand != i, let (k,_,_) = best(head.p,ray), wins[k].id == g.id, wins[k].kind != .launcher {
+                        resize = (i,max(0.05,len(h.pointer(t)-hands[g.hand].pointer(t))),wins[k].sizeGoal)
+                        if g.mode == .scrolling { events.append(.dragEnded(g.id,wins[k].inView(g.last))) }
+                        grab?.mode = .moving
+                    }
+                } else if let (k,p,part) = best(head.p,ray) {
+                    let w = wins[k]
+                    let spot = w.pose.p+(w.pose.x*p.x+w.pose.y*p.y)*w.size
+                    var g = Grab(hand:i,id:w.id,part:part,origin:ray,shift:ray-h.pointer(t),grip:p,reach:len(spot-head.p),handReach:h.depth,last:p)
+                    if part == .bar || part == .glass { g.mode = .moving; events.append(.grabbed(w.id)) }
+                    grab = g
+                } else { events.append(.air(ray)) }
+            } else if change == .ended || change == .lost {
+                if resize?.hand == i { resize = nil }
+                else if grab?.hand == i { release(change == .ended,&events) }
+            }
+        }
+        if var g = grab {
+            if !hands[g.hand].alive(t) || index(g.id) == nil { release(false,&events) }
+            else if let i = index(g.id) {
+                let ray = unit(hands[g.hand].pointer(t)+g.shift)
+                if let r = resize {
+                    if hands[r.hand].alive(t) {
+                        wins[i].sizeGoal = min(3.2,max(0.55,r.size*len(hands[r.hand].pointer(t)-hands[g.hand].pointer(t))/r.spread))
+                        wins[i].cinema = nil
+                    } else { resize = nil }
+                } else {
+                    let moved = len(ray-g.origin)
+                    if g.mode == .waiting, moved > (g.part == .view ? 0.040 : 0.055) {
+                        if g.part == .view { g.mode = .scrolling; events.append(.dragBegan(g.id,wins[i].inView(g.grip))) }
+                        else if wins[i].kind != .keyboard { g.mode = .moving; events.append(.grabbed(g.id)) }
+                    }
+                    if g.mode == .moving {
+                        var pull:Float = 1
+                        if let a = g.handReach, let b = hands[g.hand].depth, a > 0.1 { pull = pow(b/a,1.5) }
+                        let spot = head.p+ray*min(3.5,max(0.40,g.reach*pull)), w = wins[i]
+                        wins[i].goal = Pose.facing(head,at:spot-(w.pose.x*g.grip.x+w.pose.y*g.grip.y)*w.size)
+                    } else if g.mode == .scrolling, t-g.sent > 0.032, let h = wins[i].hit(head.p,ray) {
+                        events.append(.drag(g.id,wins[i].inView(h.p),wins[i].view.map { (h.p-g.last)/$0.h*0.5 } ?? V2(0,0)))
+                        g.last = h.p; g.sent = t
+                    }
+                }
+                grab = g
+            }
+        }
+
+        // Pointing and touching.
+        var over = -1, overBar = false, overSpot = -1
+        for i in hands.indices where hands[i].alive(t) && (grab == nil || grab?.hand == i) {
+            let h = hands[i]
+            let ray = grab?.hand == i ? unit(h.pointer(t)+(grab?.shift ?? V3(0,0,0))) : h.pointer(t)
+            guard let (k,p,part) = best(head.p,ray), grab == nil || wins[k].id == grab?.id else { continue }
+            if over < 0 {
+                over = k; overBar = part == .bar
+                if case .spot(let s) = part { overSpot = s }
+                wins[k].cursor = wins[k].cursorOn < 0.05 ? p : mix(wins[k].cursor,p,ease(30,dt))
+            }
+            if grab == nil, !following, !h.pinch.closed, let d = h.tip, t-h.tipTime < 0.12 {
+                let tip = h.joints[Joint.indexTip].at(t), z = -head.local(tip).z
+                guard z > 0.2 else { continue }
+                let v = head.p+tip*(d/z)-wins[k].pose.p
+                let gap = dot(v,wins[k].pose.z)        // positive in front of the glass
+                let q = V2(dot(v,wins[k].pose.x),dot(v,wins[k].pose.y))/wins[k].size
+                if gap > 0.030 { armed = gap < 0.20 ? t : armed; touching = false }
+                else if gap < 0.008, gap > -0.10, !touching, t-armed < 0.5, t-touchedAt > 0.30 {
+                    touching = true
+                    switch wins[k].part(q) {
+                    case .spot(let s): events.append(.tap(wins[k].id,wins[k].spots[s].id)); touchedAt = t; touched = wins[k].id
+                    case .view: events.append(.click(wins[k].id,wins[k].inView(q))); touchedAt = t
+                    default: break
+                    }
+                }
+            }
+        }
+
+        // Hold an open palm still for a second to show or hide the apps.
+        palm = 0
+        let candidate = grab == nil && !following ? hands.indices.first(where:{ hands[$0].alive(t) && hands[$0].open }) : nil
+        if let i = candidate {
+            let c = hands[i].center
+            if palmSince == nil || len(c-palmAt) > 0.10 || palmHand != i { palmSince = t; palmAt = c; palmHand = i }
+            if !palmSpent {
+                palm = max(0,Float((t-palmSince!-0.35)/0.8))
+                if palm >= 1 {
+                    palmSpent = true; palm = 0
+                    let seen = wins[0].shown && dot(unit(wins[0].pose.p-head.p),head.forward) > 0.85
+                    showDock(!seen,head:head)
+                    events.append(.palm)
+                    if !seen { events.append(.placed(Desk.dockID)) }
+                }
+            }
+        } else { palmSince = nil; palmSpent = false }
+
+        // Animation.
+        func go(_ v:inout Float,_ to:Float,_ rate:Float) { v += (to-v)*ease(rate,dt) }
+        for i in wins.indices {
+            let moving = grab?.id == wins[i].id && grab?.mode == .moving
+            let waiting = grab?.id == wins[i].id && grab?.mode == .waiting
+            wins[i].pose = Pose.blend(wins[i].pose,wins[i].goal,ease(moving ? 22 : (following ? 5 : 8),dt))
+            go(&wins[i].size,wins[i].sizeGoal,resize != nil ? 22 : 7)
+            go(&wins[i].alpha,wins[i].shown ? 1 : 0,wins[i].shown ? 9 : 16)
+            if i == over, overSpot >= 0 { wins[i].lit = overSpot }
+            go(&wins[i].hover,i == over && overSpot >= 0 ? 1 : 0,16)
+            go(&wins[i].press,(waiting && wins[i].hover > 0.2) || (touched == wins[i].id && t-touchedAt < 0.14) ? 1 : 0,28)
+            go(&wins[i].bar,(i == over && overBar) || moving ? 1 : 0,14)
+            go(&wins[i].held,moving ? 1 : 0,12)
+            go(&wins[i].cursorOn,i == over ? 1 : 0,16)
+        }
+        go(&dim,dimGoal,4)
+        wins.removeAll { !$0.shown && $0.alpha < 0.02 && $0.kind != .launcher }
+        return events
+    }
+}
+
+/// Glass bubbles floating in the real room. Pop as many as possible in a minute.
+struct Bubbles {
+    struct Ball { var p:V3, v:V3, r:Float, tint:Int, born:Double }
+    private(set) var balls:[Ball] = []
+    private(set) var score = 0, best = 0, ends = -1.0
+    private var seed:UInt64 = 88172645463325252, next = 0.0, last = -1.0
+    var playing:Bool { ends > 0 }
+    func left(_ t:Double) -> Int { playing ? max(0,Int((ends-t).rounded(.up))) : 0 }
+    private mutating func random(_ a:Float,_ b:Float) -> Float {
+        seed ^= seed<<13; seed ^= seed>>7; seed ^= seed<<17
+        return a+(b-a)*Float(seed%10007)/10006
+    }
+    mutating func start(_ t:Double) { score = 0; balls = []; ends = t+60; next = t; last = t }
+    mutating func stop() { best = max(best,score); balls = []; ends = -1 }
+    mutating func step(_ t:Double,head:Pose,tips:[V3]) -> Int {
+        guard playing else { return 0 }
+        if t >= ends { stop(); return 0 }
+        let dt = Float(min(0.1,max(0,t-last))); last = t
+        if t >= next, balls.count < 8 {
+            let d = head.toward(random(-0.62,0.62),random(-0.34,0.34)), r = random(0.045,0.075)
+            balls.append(Ball(p:head.p+d*random(0.45,1.25),v:V3(random(-0.05,0.05),random(0.01,0.07),random(-0.05,0.05)),r:r,tint:Int(random(0,3.99)),born:t))
+            next = t+Double(random(0.45,0.85))
+        }
+        for i in balls.indices { balls[i].p += balls[i].v*dt }
+        balls.removeAll { t-$0.born > 9 }
+        let before = balls.count
+        balls.removeAll { b in t-b.born > 0.25 && tips.contains { len($0-b.p) < b.r+0.025 } }
+        score += before-balls.count
+        return before-balls.count
+    }
+    mutating func shoot(_ from:V3,_ ray:V3) -> Bool {
+        let hits = balls.indices.filter { let v = balls[$0].p-from, l = len(v); return len(unit(v)-ray) < balls[$0].r/l+0.022 }
+        guard let i = hits.min(by:{ len(balls[$0].p-from) < len(balls[$1].p-from) }) else { return false }
+        balls.remove(at:i); score += 1
+        return true
+    }
+}
+
+/// Find the matching pairs.
+struct Memory {
+    private(set) var cards:[Int] = [], open:[Int] = [], done = Set<Int>(), moves = 0
+    private var hideAt = -1.0
+    var won:Bool { done.count == cards.count }
+    init() { cards = (Array(0..<6)+Array(0..<6)).shuffled() }
+    mutating func flip(_ i:Int,_ t:Double) {
+        guard cards.indices.contains(i), !done.contains(i), !open.contains(i) else { return }
+        if open.count == 2 { open = [] }
+        open.append(i)
+        guard open.count == 2 else { return }
+        moves += 1
+        if cards[open[0]] == cards[open[1]] { done.formUnion(open); open = [] } else { hideAt = t+1.1 }
+    }
+    mutating func step(_ t:Double) { if open.count == 2, t > hideAt { open = [] } }
+}
+
+/// The accepted lens maths run backwards: where on the glass a direction appears.
+func throughLens(_ v:V2,_ warp:V2) -> V2 {
+    let r = len(v)
+    guard r > 1e-5 else { return v }
+    var t = r
+    for _ in 0..<8 {
+        let a = t*t, f = t*(1+a*(warp.x+a*warp.y))-r
+        t -= f/(1+a*(3*warp.x+5*a*warp.y))
+    }
+    return v*(t/r)
+}
+/// Flat-to-flat picture transform through matching points (least squares). a b c / d e f / g h 1.
+func homography(_ from:[V2],_ to:[V2]) -> [Double]? {
+    guard from.count == to.count, from.count >= 4 else { return nil }
+    var m = Array(repeating:Array(repeating:0.0,count:9),count:8)
+    for (p,q) in zip(from,to) {
+        let x = Double(p.x), y = Double(p.y), u = Double(q.x), v = Double(q.y)
+        for row in [[x,y,1,0,0,0,-u*x,-u*y,u],[0,0,0,x,y,1,-v*x,-v*y,v]] {
+            for i in 0..<8 { for j in 0..<9 { m[i][j] += row[i]*row[j] } }
+        }
+    }
+    for c in 0..<8 {
+        let best = (c..<8).max { abs(m[$0][c]) < abs(m[$1][c]) }!
+        guard abs(m[best][c]) > 1e-12 else { return nil }
+        m.swapAt(c,best)
+        for r in 0..<8 where r != c { let k = m[r][c]/m[c][c]; for j in c..<9 { m[r][j] -= k*m[c][j] } }
+    }
+    return (0..<8).map { m[$0][8]/m[$0][$0] }+[1]
+}
+
+/// Turns typed words into a safe web address or a search.
+func destination(_ typed:String,youtube:Bool) -> URL? {
+    let t = typed.trimmingCharacters(in:.whitespaces)
+    guard !t.isEmpty else { return nil }
+    if !t.contains(" "), t.contains("."), !t.hasPrefix("."), !t.hasSuffix(".") {
+        let bare = t.replacingOccurrences(of:"https://",with:"").replacingOccurrences(of:"http://",with:"")
+        if let u = URL(string:"https://"+bare), u.host != nil { return u }
+    }
+    var c = URLComponents(string:youtube ? "https://m.youtube.com/results" : "https://duckduckgo.com/")!
+    c.queryItems = [URLQueryItem(name:youtube ? "search_query" : "q",value:t)]
+    return c.url
 }
 
 /// Keeps each recognised hand in the same slot from picture to picture.

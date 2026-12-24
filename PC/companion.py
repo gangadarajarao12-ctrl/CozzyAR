@@ -236,12 +236,26 @@ def selftest():
         print("PASS VR pose to Windows, stereo JPEG return and disconnect over TLS")
     print("PASS TLS loopback, invalid pairing rejected, PCM stereo, mono and surround conversion, synthetic 720p frame decoded")
 
+def show_code(text):
+    """Shows the pairing line as a picture the headset can read. Kept in memory only."""
+    try:
+        import base64, tkinter, segno
+        data = io.BytesIO(); segno.make(text,error="l").save(data,kind="png",scale=9,border=4)
+        top = tkinter.Tk(); top.title("Cozzy AR code"); top.configure(bg="white"); top.attributes("-topmost",True)
+        picture = tkinter.PhotoImage(data=base64.b64encode(data.getvalue()))
+        tkinter.Label(top,image=picture,bg="white").pack()
+        tkinter.Label(top,text="Open My PC in the headset and look at this code.\nClose this window when your screen appears.",bg="white",font=("Segoe UI",14)).pack(pady=(0,18))
+        top.mainloop()
+    except Exception as exc:
+        print(f"Could not show the code ({exc}).")
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test",action="store_true")
     parser.add_argument("--bind",help="Local private IPv4 address on your trusted network")
     parser.add_argument("--monitor",type=int,default=1)
     parser.add_argument("--game-ipd",type=int,choices=range(55,76),default=63)
+    parser.add_argument("--easy",action="store_true",help="One question, then a code for the headset to read")
     args = parser.parse_args()
     if args.self_test:
         return selftest()
@@ -250,9 +264,9 @@ def main():
     if not any(ip in ipaddress.ip_network(net) for net in ("192.168.0.0/16","10.0.0.0/8","172.16.0.0/12")):
         parser.error("Private LAN addresses only")
     print("Only use a private network and a trusted phone. Never share the pairing line.")
-    print("Enter for VIEW ONLY. CONTROL permits the paired phone to click, drag and type on this PC.")
-    print("VR sends the optional SteamVR display only and receives head pose. Close SteamVR before starting.")
-    mode=input("Enter, CONTROL or VR: ").strip()
+    if not args.easy: print("Enter for VIEW ONLY. CONTROL permits the paired phone to click, drag and type on this PC.")
+    if not args.easy: print("VR sends the optional SteamVR display only and receives head pose. Close SteamVR before starting.")
+    mode="CONTROL" if args.easy else input("Enter, CONTROL or VR: ").strip()
     if mode not in ("","CONTROL","VR"): return
     if mode=="VR":
         print("This streams SteamVR output. Start SteamVR after your phone connects.")
@@ -264,15 +278,22 @@ def main():
             try: expected = selected(screen.monitors,args.monitor)
             except ValueError: parser.error("Display unavailable. Choose another monitor.")
         print(f"Sharing all of monitor {args.monitor} ({expected['width']} x {expected['height']}), including notifications. Close sensitive windows.")
-    if input("Type SHARE to allow one session: ").strip()!="SHARE": return
-    sound = input("Include all Windows output audio and notifications? Type AUDIO or press Enter for silent video: ").strip()=="AUDIO"
+    if args.easy:
+        print("Your iPhone will see this screen, hear its sound and can click and type here, for up to one hour.")
+        if input("Press Y and Enter to allow it: ").strip().upper()!="Y": return
+    elif input("Type SHARE to allow one session: ").strip()!="SHARE": return
+    sound = args.easy or input("Include all Windows output audio and notifications? Type AUDIO or press Enter for silent video: ").strip()=="AUDIO"
     token = secrets.token_urlsafe(24)
     tls,pin,_ = context(str(ip))
     stop = threading.Event()
     with serve(receiver(token,stop,sound=sound,mode=mode,monitor=args.monitor,ipd=args.game_ipd,expected=expected),str(ip),8765,ssl=tls,max_size=256,compression=None,close_timeout=2,
                open_timeout=6,origins=[None]) as server:
-        print("Private pairing line for your iPhone only. Keep it secret and minimize this window.")
-        print(f"{ip}|{pin}|{token}")
+        if args.easy:
+            print("Look at the code window with the headset. Keep this window open; press Ctrl+C here to stop.")
+            threading.Thread(target=show_code,args=(f"{ip}|{pin}|{token}",),daemon=True).start()
+        else:
+            print("Private pairing line for your iPhone only. Keep it secret and minimize this window.")
+            print(f"{ip}|{pin}|{token}")
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
             stop.wait(3600)

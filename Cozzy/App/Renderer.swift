@@ -2,15 +2,20 @@ import CoreVideo
 import MetalKit
 import UIKit
 
-/// Same order as `Uniforms` in Shaders.metal.
+/// Same order as Shaders.metal.
+struct PanelData {
+    var pc = SIMD4<Float>(), px = SIMD4<Float>(), py = SIMD4<Float>(), pn = SIMD4<Float>(), spot = SIMD4<Float>()
+    var state = SIMD4<Float>(), cursor = SIMD4<Float>(), look = SIMD4<Float>(), view = SIMD4<Float>(), bar = SIMD4<Float>()
+}
+struct OrbData { var at = SIMD4<Float>(), tint = SIMD4<Float>() }
 struct Uniforms {
     var display = SIMD4<Float>(), centers = SIMD4<Float>(), warp = SIMD4<Float>(), cam = SIMD4<Float>(0.7,0.95,0.5,0.5)
     var flags = SIMD4<Float>(), mood = SIMD4<Float>(0,1,0,0)
-    var pc = SIMD4<Float>(), px = SIMD4<Float>(), py = SIMD4<Float>(), pn = SIMD4<Float>()
-    var button = SIMD4<Float>(), bar = SIMD4<Float>(), state = SIMD4<Float>(), cursor = SIMD4<Float>()
     var handA = SIMD4<Float>(), handB = SIMD4<Float>(), tipsA = SIMD4<Float>(), tipsB = SIMD4<Float>(), palm = SIMD4<Float>()
 }
 struct Bone { var ab:SIMD4<Float>, r:SIMD4<Float> }
+/// One window ready to draw.
+struct Sheet { var data:PanelData, label:MTLTexture?, media:MTLTexture? }
 
 /// Where the picture of the room comes from: the live camera, or a test photo.
 enum RoomPicture {
@@ -19,15 +24,15 @@ enum RoomPicture {
     case still(MTLTexture,MTLTexture)
 }
 
-final class Renderer {
+@MainActor final class Renderer {
     let device:MTLDevice
     private let queue:MTLCommandQueue
     private let draw:MTLRenderPipelineState
     private let shrink:MTLComputePipelineState, soften:MTLComputePipelineState, shape:MTLComputePipelineState
     private var cache:CVMetalTextureCache?
+    private var held:[CVMetalTexture] = []
     private let slots = DispatchSemaphore(value:2)
-    private let small:[MTLTexture], field:MTLTexture, blank:MTLTexture
-    private var label:MTLTexture?, labelKey = ""
+    private let small:[MTLTexture], field:MTLTexture, blank:MTLTexture, empty:MTLTexture
 
     init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
@@ -49,44 +54,29 @@ final class Renderer {
               let soften = try? device.makeComputePipelineState(function:b),
               let shape = try? device.makeComputePipelineState(function:c),
               let one = texture(.rgba8Unorm,160,120), let two = texture(.rgba8Unorm,160,120),
-              let field = texture(.rg16Float,384,288), let blank = texture(.r32Float,4,4) else { return nil }
+              let field = texture(.rg16Float,384,288), let blank = texture(.r32Float,4,4),
+              let empty = texture(.rgba8Unorm,4,4) else { return nil }
         self.device = device; self.queue = queue; self.draw = draw
         self.shrink = shrink; self.soften = soften; self.shape = shape
-        small = [one,two]; self.field = field; self.blank = blank
+        small = [one,two]; self.field = field; self.blank = blank; self.empty = empty
         CVMetalTextureCacheCreate(nil,nil,device,nil,&cache)
     }
 
-    /// Text on the glass. Redrawn only when the words change.
-    func write(title:String,line:String,status:String,button:String,half:V2) {
-        let key = [title,line,status,button].joined(separator:"|")
-        guard key != labelKey else { return }
-        labelKey = key
-        let scale = CGFloat(2000)                      // points per metre
-        let w = Int(CGFloat(half.x*2)*scale), h = Int(CGFloat(half.y*2)*scale)
-        guard let ctx = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo:CGBitmapInfo.byteOrder32Little.rawValue|CGImageAlphaInfo.premultipliedFirst.rawValue) else { return }
-        ctx.translateBy(x:0,y:CGFloat(h)); ctx.scaleBy(x:1,y:-1)
-        UIGraphicsPushContext(ctx)
-        func put(_ text:String,_ size:CGFloat,_ weight:UIFont.Weight,_ alpha:CGFloat,_ y:Float) {
-            let style = NSMutableParagraphStyle(); style.alignment = .center; style.lineBreakMode = .byTruncatingTail
-            let font = UIFont.systemFont(ofSize:size,weight:weight)
-            let s = NSAttributedString(string:text,attributes:[.font:font,.foregroundColor:UIColor(white:1,alpha:alpha),.paragraphStyle:style])
-            let middle = CGFloat(half.y-y)*scale
-            s.draw(in:CGRect(x:40,y:middle-font.lineHeight/2,width:CGFloat(w)-80,height:font.lineHeight*1.1))
-        }
-        put(title,104,.bold,1,0.108)
-        put(line,62,.medium,0.92,0.040)
-        put(status,54,.medium,0.80,-0.014)
-        put(button,68,.semibold,1,Panel.button.center.y)
-        UIGraphicsPopContext()
+    /// Uploads a finished drawing with smaller copies for distance.
+    func upload(_ image:CGContext) -> MTLTexture? {
+        let w = image.width, h = image.height
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:w,height:h,mipmapped:true)
         d.usage = .shaderRead
-        guard let data = ctx.data, let texture = device.makeTexture(descriptor:d) else { return }
-        texture.replace(region:MTLRegionMake2D(0,0,w,h),mipmapLevel:0,withBytes:data,bytesPerRow:w*4)
+        guard let data = image.data, let texture = device.makeTexture(descriptor:d) else { return nil }
+        texture.replace(region:MTLRegionMake2D(0,0,w,h),mipmapLevel:0,withBytes:data,bytesPerRow:image.bytesPerRow)
         if let command = queue.makeCommandBuffer(), let blit = command.makeBlitCommandEncoder() {
             blit.generateMipmaps(for:texture); blit.endEncoding(); command.commit()
         }
-        label = texture
+        return texture
+    }
+    static func canvas(_ w:Int,_ h:Int) -> CGContext? {
+        CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo:CGBitmapInfo.byteOrder32Little.rawValue|CGImageAlphaInfo.premultipliedFirst.rawValue)
     }
 
     private func wrap(_ image:CVPixelBuffer,_ format:MTLPixelFormat,_ plane:Int,_ keep:inout [CVMetalTexture]) -> MTLTexture? {
@@ -101,12 +91,16 @@ final class Renderer {
         return CVMetalTextureGetTexture(out)
     }
 
+    /// A PC picture. Kept until the graphics chip has finished with it.
+    func wrap(_ image:CVPixelBuffer) -> MTLTexture? { wrap(image,.bgra8Unorm,0,&held) }
+
     /// Never waits. When the graphics chip is still busy this picture is skipped.
-    func render(_ view:MTKView,_ u:Uniforms,_ picture:RoomPicture,_ bones:[[Bone]]) -> Bool {
-        guard slots.wait(timeout:.now()) == .success else { return false }
+    func render(_ view:MTKView,_ u:Uniforms,_ sheets:[Sheet],_ orbs:[OrbData],_ picture:RoomPicture,_ bones:[[Bone]],together:Bool) -> Bool {
+        guard slots.wait(timeout:.now()) == .success else { held = []; return false }
         var sent = false
         defer { if !sent { slots.signal() } }
-        var u = u, keep:[CVMetalTexture] = []
+        var u = u, keep = held
+        held = []
         var y:MTLTexture?, c:MTLTexture?, z:MTLTexture?
         switch picture {
         case .none: break
@@ -149,17 +143,31 @@ final class Renderer {
         }
         guard let e = command.makeRenderCommandEncoder(descriptor:pass) else { command.commit(); return false }
         e.setRenderPipelineState(draw)
-        e.setFragmentBytes(&u,length:MemoryLayout<Uniforms>.stride,index:0)
-        e.setFragmentTexture(y ?? blank,index:0); e.setFragmentTexture(c ?? blank,index:1)
-        e.setFragmentTexture(small[0],index:2); e.setFragmentTexture(label ?? blank,index:3)
+        u.mood.z = Float(sheets.count); u.mood.w = Float(orbs.count)
+        var bytes = Data(bytes:&u,count:MemoryLayout<Uniforms>.stride)
+        var panels = sheets.map(\.data)+Array(repeating:PanelData(),count:max(0,10-sheets.count))
+        var balls = orbs+Array(repeating:OrbData(),count:max(0,8-orbs.count))
+        bytes.append(Data(bytes:&panels,count:MemoryLayout<PanelData>.stride*10))
+        bytes.append(Data(bytes:&balls,count:MemoryLayout<OrbData>.stride*8))
+        bytes.withUnsafeBytes { e.setFragmentBytes($0.baseAddress!,length:$0.count,index:0) }
+        e.setFragmentTexture(y ?? empty,index:0); e.setFragmentTexture(c ?? empty,index:1)
+        e.setFragmentTexture(small[0],index:2)
+        for i in 0..<10 {
+            e.setFragmentTexture((i < sheets.count ? sheets[i].label : nil) ?? empty,index:6+i)
+            e.setFragmentTexture((i < sheets.count ? sheets[i].media : nil) ?? empty,index:16+i)
+        }
         e.setFragmentTexture(field,index:4); e.setFragmentTexture(z ?? blank,index:5)
         e.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         e.endEncoding()
-        command.present(drawable)
+        if !together { command.present(drawable) }
         let slots = slots
-        command.addCompletedHandler { _ in _ = keep; slots.signal() }
+        let kept = keep
+        command.addCompletedHandler { @Sendable _ in _ = kept; slots.signal() }
+        sent = true
         sent = true
         command.commit()
+        // Shows this picture in the same instant as the live website moves underneath it.
+        if together { command.waitUntilScheduled(); drawable.present() }
         return true
     }
 

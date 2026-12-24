@@ -27,6 +27,10 @@ final class HandEye: @unchecked Sendable {
     private var ready:Result?
     private var failed = false
     var hot = false
+    /// Set while a PC code should be looked for. Called on the main thread.
+    var code:((String)->Void)? { get { lock.lock(); defer { lock.unlock() }; return seen } set { lock.lock(); seen = newValue; lock.unlock() } }
+    private var seen:((String)->Void)?
+    private var round = 0
 
     init() { request.maximumHandCount = 2 }
     func reset() { lock.lock(); run += 1; ready = nil; last = 0; failed = false; lock.unlock() }
@@ -53,6 +57,14 @@ final class HandEye: @unchecked Sendable {
                 do {
                     try VNImageRequestHandler(cvPixelBuffer:picture.image,orientation:.up,options:[:]).perform([request])
                     hands = (request.results ?? []).compactMap { Self.read($0,k,picture.depth) }
+                    round += 1
+                    if let code, round%8 == 0 {
+                        let look = VNDetectBarcodesRequest(); look.symbologies = [.qr]
+                        try VNImageRequestHandler(cvPixelBuffer:picture.image,orientation:.up,options:[:]).perform([look])
+                        if let text = look.results?.compactMap(\.payloadStringValue).first(where:{ $0.split(separator:"|").count == 3 }) {
+                            DispatchQueue.main.async { code(text) }
+                        }
+                    }
                 } catch { problem = error.localizedDescription }
             }
             let now = CACurrentMediaTime()

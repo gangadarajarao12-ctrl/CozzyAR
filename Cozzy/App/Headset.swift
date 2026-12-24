@@ -1,25 +1,35 @@
 import ARKit
 import AudioToolbox
+import AVFoundation
 import MetalKit
 import SwiftUI
 
 /// Runs one headset session. ARKit is the only source of camera, head position and distance.
-final class Headset: NSObject, ObservableObject, ARSessionDelegate, MTKViewDelegate {
+@MainActor final class Headset: NSObject, ARSessionDelegate, MTKViewDelegate {
     enum Mode { case live, grid, demo }
     let mode:Mode
     let renderer:Renderer?
     private let ar = ARSession()
-    private let eyes = HandEye()
+    private nonisolated let eyes = HandEye()
     private let arQueue = DispatchQueue(label:"cozzy.room",qos:.userInteractive)
     private var lens = Lens.load()
-    private var stage = Stage(), hands:Hands
+    private var desk = Desk(dock:Faces.dock), hands:Hands
     private let shut:Float
-    private var anchor:UUID?
+    private var anchors:[Int:UUID] = [:]
     private var head = Pose(), cam = SIMD4<Float>(0.72,0.96,0.5,0.5)
-    private var running = false, began = 0.0, lastPicture = 0.0, saidPlaced = false
+    private var regather = false
+    private var running = false, began = 0.0, lastPicture = 0.0
     private var status = "", statusSince = 0.0, shown = ""
     private var still = RoomPicture.none
     private let bump = UIImpactFeedbackGenerator(style:.light)
+    // Apps.
+    let web = Web()
+    private var painted:[Int:(key:String,texture:MTLTexture?)] = [:]
+    private var pictures:[Int:(key:Int,texture:MTLTexture?)] = [:]
+    private var bubbles = Bubbles(), memory = Memory(), memoryCount = 0
+    private var typed = "", typingInto:Int?, address = false
+    private let pc = PCLink()
+    private var pcStatus = "", pcFrame:CVPixelBuffer?, pcOn = false, pcRight = false, pcTries = 0.0
 
     init(mode:Mode) {
         self.mode = mode
@@ -30,6 +40,7 @@ final class Headset: NSObject, ObservableObject, ARSessionDelegate, MTKViewDeleg
         super.init()
         ar.delegate = self
         ar.delegateQueue = arQueue
+        web.wantsKeys = { [weak self] id in self?.keys(for:id,address:false) }
         #if targetEnvironment(simulator)
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--offsets") { lens = Lens(); lens.viewer.trayAligned = false; lens.viewer.leftX = 2; lens.viewer.rightY = -1 }
@@ -44,9 +55,10 @@ final class Headset: NSObject, ObservableObject, ARSessionDelegate, MTKViewDeleg
         guard !running else { return }
         running = true
         began = CACurrentMediaTime(); lastPicture = began
-        hands = Hands(shut:shut); stage = Stage(); anchor = nil; saidPlaced = false
-        eyes.reset()
+        fresh()
         UIApplication.shared.isIdleTimerDisabled = true
+        try? AVAudioSession.sharedInstance().setCategory(.playback,mode:.moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
         let info = Bundle.main.infoDictionary
         Report.shared.begin("Cozzy AR \(info?["CFBundleShortVersionString"] ?? "?") (\(info?["CFBundleVersion"] ?? "?")), iOS \(UIDevice.current.systemVersion)")
         if renderer == nil { Report.shared.note("graphics could not start") }
@@ -56,9 +68,17 @@ final class Headset: NSObject, ObservableObject, ARSessionDelegate, MTKViewDeleg
         guard running else { return }
         running = false
         ar.pause()
+        eyes.code = nil
         eyes.reset()
+        web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil
         UIApplication.shared.isIdleTimerDisabled = false
         Report.shared.end()
+    }
+    private func fresh() {
+        web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil; eyes.code = nil
+        hands = Hands(shut:shut); desk = Desk(dock:Faces.dock); anchors = [:]; painted = [:]; pictures = [:]
+        bubbles.stop(); typingInto = nil
+        eyes.reset()
     }
     private func runCamera(fresh:Bool) {
         guard ARWorldTrackingConfiguration.isSupported else { Report.shared.note("room tracking is not supported here"); return }
@@ -72,22 +92,23 @@ final class Headset: NSObject, ObservableObject, ARSessionDelegate, MTKViewDeleg
     }
 
     // Room queue. Only hands the picture on; no heavy work here.
-    func session(_ session:ARSession,didUpdate frame:ARFrame) { eyes.offer(frame) }
-    func session(_ session:ARSession,cameraDidChangeTrackingState camera:ARCamera) { Report.shared.note("room tracking: "+Self.name(camera.trackingState)) }
-    func sessionWasInterrupted(_ session:ARSession) { Report.shared.note("camera interrupted") }
-    func sessionShouldAttemptRelocalization(_ session:ARSession) -> Bool { false }
-    func sessionInterruptionEnded(_ session:ARSession) { restart("camera is back",after:0) }
-    func session(_ session:ARSession,didFailWithError error:Error) { restart("camera problem: "+error.localizedDescription,after:1) }
-    private func restart(_ why:String,after:Double) {
+    nonisolated func session(_ session:ARSession,didUpdate frame:ARFrame) { eyes.offer(frame) }
+    nonisolated func session(_ session:ARSession,cameraDidChangeTrackingState camera:ARCamera) { Report.shared.note("room tracking: "+Self.name(camera.trackingState)) }
+    nonisolated func sessionWasInterrupted(_ session:ARSession) { Report.shared.note("camera interrupted") }
+    nonisolated func sessionShouldAttemptRelocalization(_ session:ARSession) -> Bool { false }
+    nonisolated func sessionInterruptionEnded(_ session:ARSession) { restart("camera is back",after:0) }
+    nonisolated func session(_ session:ARSession,didFailWithError error:Error) { restart("camera problem: "+error.localizedDescription,after:1) }
+    private nonisolated func restart(_ why:String,after:Double) {
         Report.shared.note(why)
-        DispatchQueue.main.asyncAfter(deadline:.now()+after) { [weak self] in
+        Task { @MainActor [weak self] in
+            if after > 0 { try? await Task.sleep(for:.seconds(after)) }
             guard let self, self.running else { return }
-            self.stage = Stage(); self.stage.dimmed = false; self.hands = Hands(shut:self.shut); self.anchor = nil; self.saidPlaced = false
-            self.eyes.reset()
+            // Windows stay open. They are placed again in front of the viewer once the room is known.
+            self.hands = Hands(shut:self.shut); self.anchors = [:]; self.eyes.reset(); self.regather = true
             self.runCamera(fresh:true)
         }
     }
-    private static func name(_ s:ARCamera.TrackingState) -> String {
+    private nonisolated static func name(_ s:ARCamera.TrackingState) -> String {
         switch s {
         case .normal: return "good"
         case .notAvailable: return "not available"
@@ -117,7 +138,14 @@ final class Headset: NSObject, ObservableObject, ARSessionDelegate, MTKViewDeleg
             if case .normal = frame.camera.trackingState { steady = true }
             tracking = Self.name(frame.camera.trackingState)
             picture = .camera(frame.capturedImage,depth:frame.sceneDepth?.depthMap)
-            if let id = anchor, let a = frame.anchors.first(where:{ $0.identifier == id }) { stage.settle(Pose(a.transform).p) }
+            if !anchors.isEmpty {
+                for a in frame.anchors { if let id = anchors.first(where:{ $0.value == a.identifier })?.key { desk.settle(id,Pose(a.transform).p) } }
+            }
+            if regather, steady, now-began > 1 {
+                regather = false
+                for id in desk.bringAll(head:head) { pin(id) }
+                desk.showDock(true,head:head); pin(Desk.dockID)
+            }
         }
         Report.shared.doing("hands")
         if let r = eyes.take() { hands.add(r.hands,head:r.head,at:r.time) }
@@ -125,50 +153,266 @@ final class Headset: NSObject, ObservableObject, ARSessionDelegate, MTKViewDeleg
         if mode == .demo { picture = still; steady = true; tracking = "good"; pretend(now) }
         #endif
 
-        for event in stage.step(now,head:head,steady:steady,hands:&hands.slots) { react(event) }
+        for event in desk.step(now,head:head,steady:steady,hands:&hands.slots) { react(event,now) }
+        for id in anchors.keys where desk[id] == nil { unpin(id) }
+        painted = painted.filter { desk[$0.key] != nil }; pictures = pictures.filter { desk[$0.key] != nil }
+
+        Report.shared.doing("games")
+        let tips = hands.slots.filter { $0.alive(now) && now-$0.tipTime < 0.12 }.compactMap { h -> V3? in
+            let d = h.joints[Joint.indexTip].at(now), z = -head.local(d).z
+            guard let m = h.tip, z > 0.2 else { return nil }
+            return head.p+d*(m/z)
+        }
+        if bubbles.step(now,head:head,tips:tips) > 0 { pop() }
+        memory.step(now)
+        streamPC(now)
 
         Report.shared.doing("text")
-        let late = now-lastPicture > 1.5 && mode == .live
-        words(now,late:late,tracking:tracking,steady:steady)
+        let sheets = self.sheets(now,tracking:tracking,steady:steady)
+        Report.shared.doing("website")
+        let u = scene(view,now)
+        let showing = placeWeb(view,u)
         Report.shared.doing("drawing")
-        let (u,bones) = scene(view,now,time)
-        if !renderer.render(view,u,picture,bones) { Report.shared.skip() }
-        eyes.hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
-        Report.shared.frame("room \(tracking), heat \(ProcessInfo.processInfo.thermalState.rawValue)")
+        let (hand,bones) = handScene(u,now,time)
+        let orbs = bubbles.balls.prefix(8).map { b -> OrbData in
+            let c = [SIMD3<Float>(0.35,0.75,1),SIMD3(1,0.45,0.7),SIMD3(0.45,1,0.65),SIMD3(1,0.78,0.35)][b.tint%4]
+            let age = Float(now-b.born)
+            return OrbData(at:SIMD4(head.local(b.p-head.p),b.r*ramp(0,0.35,age)+0.001),tint:SIMD4(c,1-ramp(8.2,9,age)))
+        }
+        if view.presentsWithTransaction != showing { view.presentsWithTransaction = showing }
+        if !renderer.render(view,hand,sheets,orbs,picture,bones,together:showing) { Report.shared.skip() }
+        let heat = ProcessInfo.processInfo.thermalState.rawValue
+        eyes.hot = heat >= ProcessInfo.ThermalState.serious.rawValue
+        Report.shared.frame("room \(tracking), windows \(desk.apps.count), heat \(heat)")
     }
 
-    private func react(_ event:Stage.Event) {
+    // What happens.
+    private func click() { bump.impactOccurred(); AudioServicesPlaySystemSound(1104) }
+    private func pop() { bump.impactOccurred(intensity:0.9); AudioServicesPlaySystemSound(1306) }
+    private func unpin(_ id:Int) {
+        guard let old = anchors.removeValue(forKey:id) else { return }
+        if let a = ar.currentFrame?.anchors.first(where:{ $0.identifier == old }) { ar.remove(anchor:a) }
+    }
+    /// Ties a window to the real room.
+    private func pin(_ id:Int) {
+        unpin(id)
+        guard mode == .live, let w = desk[id] else { return }
+        let a = ARAnchor(name:"window",transform:w.goal.matrix)
+        anchors[id] = a.identifier
+        ar.add(anchor:a)
+    }
+    private func react(_ event:Desk.Event,_ now:Double) {
         switch event {
-        case .tap:
-            bump.impactOccurred(); AudioServicesPlaySystemSound(1104)
-            Report.shared.note("button clicked")
-        case .grabbed:
-            bump.impactOccurred(intensity:0.5)
-            Report.shared.note("window grabbed")
-        case .placed:
-            saidPlaced = true
-            Report.shared.note("window placed")
-            guard mode == .live else { return }
-            if let id = anchor, let old = ar.currentFrame?.anchors.first(where:{ $0.identifier == id }) { ar.remove(anchor:old) }
-            let a = ARAnchor(name:"window",transform:stage.destination.matrix)
-            anchor = a.identifier
-            ar.add(anchor:a)
+        case .tap(let id,let spot): click(); tap(id,spot,now)
+        case .grabbed: bump.impactOccurred(intensity:0.5)
+        case .placed(let id): pin(id)
+        case .palm: click(); Report.shared.note("open palm")
+        case .air(let ray): if bubbles.shoot(head.p,ray) { pop() }
+        case .click(let id,let p):
+            click()
+            if web.has(id) { if web.live == id { web.click(id,p) } else { web.activate(id) } }
+            else if desk[id]?.kind == .pc { pc.command(pcRight ? "right" : "click",at:p); pcRight = false }
+        case .dragBegan(let id,let p):
+            if web.has(id) { web.activate(id) } else if desk[id]?.kind == .pc { pc.command("hold",at:p) }
+        case .drag(let id,let p,let d):
+            if web.live == id { web.scroll(id,p,d) } else if desk[id]?.kind == .pc { pc.command("move",at:p) }
+        case .dragEnded(let id,let p): if desk[id]?.kind == .pc { pc.command("release",at:p) }
+        }
+    }
+    private func tap(_ id:Int,_ spot:String,_ now:Double) {
+        guard let w = desk[id] else { return }
+        Report.shared.note("\(w.kind) \(w.kind == .keyboard ? "key" : spot)")
+        switch w.kind {
+        case .launcher: launch(spot)
+        case .keyboard: key(spot,id)
+        case .web:
+            if web.live != id, spot != "close" { web.activate(id) }
+            switch spot {
+            case "back": web.back(id)
+            case "home": web.home(id)
+            case "play": web.play(id)
+            case "address": keys(for:id,address:true)
+            case "type": keys(for:id,address:false)
+            case "cinema": desk.cinema(id,head:head); pin(id)
+            default: close(id)
+            }
+        case .pc:
+            switch spot {
+            case "up","down": pc.command(spot,at:V2(0.5,0.5))
+            case "right": pcRight.toggle()
+            case "type": keys(for:id,address:false)
+            case "cinema": desk.cinema(id,head:head); pin(id)
+            default: close(id); pc.stop(); pcOn = false; pcFrame = nil; eyes.code = nil
+            }
+        case .bubbles:
+            switch spot {
+            case "bubbles": if bubbles.playing { bubbles.stop() } else { bubbles.start(now) }
+            case "memory": single(.memory,Faces.memoryHalf,Faces.memory)
+            default: bubbles.stop(); close(id)
+            }
+        case .memory:
+            if spot == "close" { close(id) } else if spot == "new" { memory = Memory(); memoryCount += 1 }
+            else if let i = Int(spot.dropFirst(4)) { memory.flip(i,now) }
+        }
+    }
+    private func close(_ id:Int) {
+        if desk[id]?.cinema != nil { desk.dimGoal = 0 }
+        if typingInto == id { typingInto = nil; for w in desk.wins where w.kind == .keyboard { desk.close(w.id) } }
+        desk.close(id); web.close(id); unpin(id)
+    }
+    /// Opens a window that should exist only once, or brings it here.
+    private func single(_ kind:Kind,_ half:V2,_ spots:[Spot],_ view:Area? = nil) {
+        if let w = desk.wins.first(where:{ $0.kind == kind && $0.shown }) {
+            let p = Pose.facing(head,at:head.p+head.forward*1.0); desk.change(w.id) { $0.goal = p }; pin(w.id)
+        } else if let id = desk.open(kind,half:half,spots:spots,view:view,head:head) { pin(id) } else { full() }
+    }
+    private func full() { say("Close a window first",3) }
+    private var message = "", messageUntil = 0.0
+    private func say(_ t:String,_ s:Double) { message = t; messageUntil = CACurrentMediaTime()+s }
+    private func launch(_ app:String) {
+        switch app {
+        case "dim": desk.dimGoal = desk.dimGoal > 0.5 ? 0 : 1; return
+        case "here": for id in desk.bringAll(head:head) { pin(id) }
+        case "games": single(.bubbles,Faces.gamesHalf,Faces.games)
+        case "pc":
+            single(.pc,Faces.screenHalf,Faces.pc,Faces.screenView)
+            if !pcOn { pcStatus = ""; findPC() }
+        default:
+            guard let site = Web.Site(rawValue:app) else { return }
+            // Four websites is what the phone's memory can comfortably hold.
+            guard desk.apps.filter({ $0.kind == .web }).count < 4,
+                  let id = desk.open(.web,half:Faces.screenHalf,spots:Faces.web,view:Faces.screenView,head:head) else { full(); return }
+            pin(id); web.open(id,site)
+        }
+        desk.showDock(false,head:head)
+    }
+
+    // Typing.
+    private func keys(for id:Int,address:Bool) {
+        guard desk[id] != nil else { return }
+        let open = desk.wins.contains { $0.kind == .keyboard && $0.shown }
+        if open, typingInto == id, self.address == address { return }
+        typingInto = id; self.address = address; typed = ""
+        pin(desk.openKeyboard(under:id,half:Faces.keyHalf,spots:Faces.keys,head:head))
+    }
+    private func key(_ k:String,_ board:Int) {
+        guard let id = typingInto else { desk.close(board); return }
+        let toPC = desk[id]?.kind == .pc
+        switch k {
+        case "close": desk.close(board); typingInto = nil
+        case "go":
+            if toPC { pc.key("Enter"); typed = "" }
+            else {
+                if address { web.go(id,typed) } else { web.fill(id,typed) }
+                desk.close(board); typingInto = nil
+            }
+        case "erase": if toPC { pc.key("Erase") }; if !typed.isEmpty { typed.removeLast() }
+        case "space": if toPC { pc.key("Space") }; if typed.count < 140 { typed += " " }
+        default: if toPC { pc.key(k) }; if typed.count < 140 { typed += k }
         }
     }
 
-    private func words(_ now:Double,late:Bool,tracking:String,steady:Bool) {
+    // The PC screen.
+    private func findPC() {
+        eyes.code = { [weak self] code in
+            guard let self, self.running, !self.pcOn, CACurrentMediaTime() > self.pcTries else { return }
+            self.pcTries = CACurrentMediaTime()+3
+            self.pcStatus = "Connecting"
+            do {
+                try self.pc.connect(code) { [weak self] why in
+                    guard let self else { return }
+                    self.pc.stop(); self.pcOn = false; self.pcFrame = nil; self.pcStatus = why; self.findPC()
+                }
+                self.pcOn = true; self.eyes.code = nil; self.click()
+            } catch { self.pcStatus = error.localizedDescription }
+        }
+    }
+    private func streamPC(_ now:Double) {
+        guard pcOn else { return }
+        if let f = pc.consume() { pcFrame = f; pcStatus = "My PC" }
+        if now-pc.last > 6 { pc.stop(); pcOn = false; pcFrame = nil; pcStatus = "The PC stopped answering."; findPC() }
+    }
+
+    // Drawing.
+    private func paint(_ id:Int,_ key:String,_ draw:()->CGContext?) -> MTLTexture? {
+        if let p = painted[id], p.key == key { return p.texture }
+        let t = draw().flatMap { renderer?.upload($0) }
+        painted[id] = (key,t)
+        return t
+    }
+    private func hint(_ now:Double,tracking:String,steady:Bool) -> String {
         let seen = hands.slots.contains { $0.alive(now) }
-        var next = seen ? "Hand found" : "Hold your hand in front of the camera"
-        if late { next = "Waiting for the camera" }
+        var next = desk.following ? "Look where you want your apps" : (seen ? "Hand found. Pinch an app to open it" : "Hold your hand in front of the camera")
+        if now-lastPicture > 1.5 && mode == .live { next = "Waiting for the camera" }
         else if !steady && mode == .live { next = tracking == "too dark or plain" ? "Turn on a light or look around" : "Look around slowly" }
+        if now < messageUntil { next = message }
         // Let a message settle so the words do not flicker.
         if next != status { status = next; statusSince = now }
         if now-statusSince > 0.25 || shown.isEmpty { shown = next }
-        renderer?.write(title:"Cozzy",line:stage.following ? "Look where you want this window" : "Pinch the button, or drag the bar",
-                        status:shown,button:stage.dimmed ? "Brighten my room" : "Dim my room",half:stage.panel.half)
+        return shown
+    }
+    private func sheets(_ now:Double,tracking:String,steady:Bool) -> [Sheet] {
+        let words = hint(now,tracking:tracking,steady:steady)
+        let order = desk.wins.filter { $0.alpha > 0.005 }.sorted { len($0.pose.p-head.p) > len($1.pose.p-head.p) }
+        return order.suffix(10).map { w in
+            var d = PanelData(), label:MTLTexture?, media:MTLTexture?, content:Float = 0
+            switch w.kind {
+            case .launcher:
+                let dimmed = desk.dimGoal > 0.5
+                label = paint(w.id,"\(words)|\(dimmed)") { Faces.drawDock(hint:words,dimmed:dimmed) }
+            case .web:
+                let live = web.live == w.id, title = live ? web.title(w.id) : "Paused. Pinch to use"
+                label = paint(w.id,"\(title)|\(w.cinema != nil)") { Faces.drawWeb(title,cinema:w.cinema != nil,playing:live) }
+                if live { content = 1 }
+                else if let (image,n) = web.still(w.id) {
+                    if pictures[w.id]?.key != n { pictures[w.id] = (n,picture(image)) }
+                    media = pictures[w.id]?.texture; content = media == nil ? 0 : 2
+                }
+            case .pc:
+                let title = pcFrame != nil ? "My PC" : "Connect your PC"
+                label = paint(w.id,"\(title)|\(w.cinema != nil)|\(pcRight)") { Faces.drawPc(title,cinema:w.cinema != nil,right:pcRight) }
+                if let f = pcFrame { media = renderer?.wrap(f) }
+                else {
+                    let key = pcStatus.hashValue
+                    if pictures[w.id]?.key != key {
+                        let lines = ["Look at the code on your PC","Open Start-PC.cmd in the Cozzy PC folder","Use the same Wi-Fi. A cable or 5 GHz is best",pcStatus]
+                        pictures[w.id] = (key,Faces.drawPcHelp(lines).flatMap { renderer?.upload($0) })
+                    }
+                    media = pictures[w.id]?.texture
+                }
+                content = 2
+            case .keyboard:
+                let ask = typingInto.flatMap { desk[$0]?.kind } == .pc ? "Typing on your PC" : (address ? (typingInto.flatMap { web.site($0) } == .youtube ? "Search YouTube" : "Search or website") : "Type for this page")
+                label = paint(w.id,typed+"|"+ask) { Faces.drawKeyboard(typed,hint:ask) }
+            case .bubbles:
+                let left = bubbles.left(now)
+                label = paint(w.id,"\(bubbles.playing)|\(bubbles.score)|\(left)|\(bubbles.best)") { Faces.drawGames(playing:bubbles.playing,score:bubbles.score,left:left,best:bubbles.best) }
+            case .memory:
+                label = paint(w.id,"\(memoryCount)|\(memory.open)|\(memory.done.sorted())|\(memory.moves)") { Faces.drawMemory(memory) }
+            }
+            let k = w.size
+            d.pc = SIMD4(head.local(w.pose.p-head.p),w.alpha)
+            d.px = SIMD4(head.local(w.pose.x),w.half.x*k)
+            d.py = SIMD4(head.local(w.pose.y),w.half.y*k)
+            d.pn = SIMD4(head.local(w.pose.z),(w.kind == .launcher ? 0.001 : 0.036)*k)
+            let s = w.spots.indices.contains(w.lit) ? w.spots[w.lit] : Spot(id:"",c:V2(0,0),h:V2(0.01,0.01))
+            d.spot = SIMD4(s.c.x*k,s.c.y*k,s.h.x*k,s.h.y*k)
+            d.state = SIMD4(w.hover,w.press,w.bar,w.held)
+            let shut = hands.slots.contains { $0.pinch.closed && $0.alive(now) }
+            d.cursor = SIMD4(w.cursor.x*k,w.cursor.y*k,w.cursorOn,shut ? 1 : 0)
+            d.look = SIMD4(w.kind == .launcher ? 0 : 1,content,w.kind == .keyboard || w.kind == .memory ? 0.55 : 1,0)
+            if let v = w.view { d.view = SIMD4(v.c.x*k,v.c.y*k,v.h.x*k,v.h.y*k) }
+            d.bar = SIMD4(w.barAt.x*k,w.barAt.y*k,Win.barHalf.x*k,Win.barHalf.y*k)
+            return Sheet(data:d,label:label,media:media)
+        }
+    }
+    private func picture(_ image:CGImage) -> MTLTexture? {
+        guard let c = Renderer.canvas(min(1536,image.width),min(864,image.height)) else { return nil }
+        c.draw(image,in:CGRect(x:0,y:0,width:c.width,height:c.height))
+        return renderer?.upload(c)
     }
 
-    private func scene(_ view:MTKView,_ now:Double,_ time:Double) -> (Uniforms,[[Bone]]) {
+    private func scene(_ view:MTKView,_ now:Double) -> Uniforms {
         var u = Uniforms()
         let size = view.drawableSize
         u.display = lens.viewer.parameters(aspect:Float(size.width/size.height))
@@ -177,17 +421,32 @@ final class Headset: NSObject, ObservableObject, ARSessionDelegate, MTKViewDeleg
         u.warp = SIMD4(w.x,w.y,lens.stereo ? lens.ipd/2000 : 0,1.2)
         u.cam = cam
         u.flags = SIMD4(mode == .grid ? 1 : 0,0,0,Float(now-began))
-        u.mood = SIMD4(stage.dim,ramp(0,0.8,Float(now-began)),0,0)
-        let p = stage.panel
-        u.pc = SIMD4(head.local(p.pose.p-head.p),1)
-        u.px = SIMD4(head.local(p.pose.x),p.half.x)
-        u.py = SIMD4(head.local(p.pose.y),p.half.y)
-        u.pn = SIMD4(head.local(p.pose.z),0.040)
-        u.button = SIMD4(Panel.button.center.x,Panel.button.center.y,Panel.button.half.x,Panel.button.half.y)
-        u.bar = SIMD4(Panel.bar.center.x,Panel.bar.center.y,Panel.bar.half.x,Panel.bar.half.y)
-        u.state = SIMD4(stage.hover,stage.press,stage.barGlow,stage.held)
-        let closed = hands.slots.contains { $0.pinch.closed && $0.alive(now) }
-        u.cursor = SIMD4(stage.cursor.x,stage.cursor.y,stage.cursorOn,closed ? 1 : 0)
+        u.mood = SIMD4(desk.dim,ramp(0,0.8,Float(now-began)),0,0)
+        return u
+    }
+    /// Finds where the live website belongs on the screen for each eye.
+    private func placeWeb(_ view:MTKView,_ u:Uniforms) -> Bool {
+        let bounds = view.bounds
+        guard mode != .grid, let id = web.live, let w = desk[id], w.alpha > 0.02, let v = w.view, bounds.width > 0 else {
+            web.place(nil,in:bounds); return false
+        }
+        func eye(_ side:Float,_ center:V2) -> [CGPoint]? {
+            var out:[CGPoint] = []
+            for q in Web.points {
+                let p = V2(v.c.x+(q.x*2-1)*v.h.x,v.c.y+(1-q.y*2)*v.h.y)*w.size
+                let e = head.local(w.pose.p+w.pose.x*p.x+w.pose.y*p.y-head.p)-V3(side*u.warp.z,0,0)
+                guard e.z < -0.12 else { return nil }
+                let mm = throughLens(V2(e.x,e.y)/(-e.z),V2(u.warp.x,u.warp.y))*u.display.w+center
+                out.append(CGPoint(x:bounds.width*(0.5+CGFloat(mm.x/u.display.x)),y:bounds.height*(0.5-CGFloat(mm.y/u.display.y))))
+            }
+            return out
+        }
+        guard let l = eye(-1,V2(u.centers.x,u.centers.y)), let r = eye(1,V2(u.centers.z,u.centers.w)) else { web.place(nil,in:bounds); return false }
+        web.place((l,r),in:bounds)
+        return true
+    }
+    private func handScene(_ base:Uniforms,_ now:Double,_ time:Double) -> (Uniforms,[[Bone]]) {
+        var u = base
         var bones:[[Bone]] = []
         for (i,h) in hands.slots.enumerated() {
             let (list,index,thumb) = h.alive(now) ? Self.bones(h,head,time,now) : ([],nil,nil)
@@ -197,8 +456,8 @@ final class Headset: NSObject, ObservableObject, ARSessionDelegate, MTKViewDeleg
             let tips = SIMD4(a.x,a.y,b.x,b.y)
             if i == 0 { u.handA = look; u.tipsA = tips } else { u.handB = look; u.tipsB = tips }
         }
-        if stage.palm > 0, let c = head.project(hands.slots[stage.palmHand].center) {
-            u.palm = SIMD4(c.x,c.y,hands.slots[stage.palmHand].size*0.55,stage.palm)
+        if desk.palm > 0, let c = head.project(hands.slots[desk.palmHand].center) {
+            u.palm = SIMD4(c.x,c.y,hands.slots[desk.palmHand].size*0.55,desk.palm)
         }
         return (u,bones)
     }
@@ -219,36 +478,57 @@ final class Headset: NSObject, ObservableObject, ARSessionDelegate, MTKViewDeleg
     }
 
     #if targetEnvironment(simulator)
-    /// A pretend hand for simulator pictures. Never part of the iPhone build.
+    /// Pretend hands and taps for simulator pictures. Never part of the iPhone build.
+    private var acted = false
     private func pretend(_ now:Double) {
-        let t = now-began
+        let t = now-began, args = ProcessInfo.processInfo.arguments
         guard t > 6 else { return }
-        let args = ProcessInfo.processInfo.arguments
+        if !acted {
+            acted = true
+            if args.contains("--web") { launch("movies") }
+            if args.contains("--youtube") { launch("youtube") }
+            if args.contains("--windows") { launch("anime"); launch("movies"); launch("games"); launch("pc") }
+            if args.contains("--keys") { launch("browser"); if let id = web.live { keys(for:id,address:true); typed = "hello" } }
+            if args.contains("--games") { launch("games"); single(.memory,Faces.memoryHalf,Faces.memory); bubbles.start(now) }
+            if args.contains("--cinema") { launch("movies"); if let id = web.live { desk.cinema(id,head:head) } }
+        }
+        guard !args.contains("--windows"), !args.contains("--cinema") else { return }
         let shape:[V2] = [V2(0.42,-1.55),V2(0.12,-1.25),V2(-0.12,-0.85),V2(-0.18,-0.48),V2(-0.13,-0.18),
             V2(0.10,-0.62),V2(0.02,-0.30),V2(-0.01,-0.13),V2(0,0),V2(0.32,-0.60),V2(0.34,-0.28),V2(0.33,-0.38),V2(0.31,-0.52),
             V2(0.52,-0.64),V2(0.54,-0.38),V2(0.53,-0.50),V2(0.50,-0.62),V2(0.70,-0.74),V2(0.73,-0.55),V2(0.71,-0.62),V2(0.68,-0.72)]
-        let pressing = args.contains("--pinch") && t > 7 && t < 7.6
-        let at = head.project(stage.panel.pose.p+stage.panel.pose.x*0.07+stage.panel.pose.y*Panel.button.center.y-head.p) ?? V2(0,0)
-        var joints = shape.map { Optional(at+$0*0.21) }
-        if pressing { joints[4] = at+V2(-0.008,-0.004) }
+        let front = desk.apps.last ?? desk[Desk.dockID]!
+        let at = head.project(front.pose.p+front.pose.x*0.08+front.pose.y*(-0.08)-head.p) ?? V2(0,0)
+        let joints = shape.map { Optional(at+$0*0.21) }
         hands.add([HandReading(joints:joints,depth:0.45,tipDepth:nil)],head:head,at:now)
     }
     #endif
 }
 
+/// The 3D picture on top, the live website underneath.
+final class HeadsetView: UIView {
+    let picture:MTKView
+    let web:UIView
+    init(_ headset:Headset) {
+        picture = MTKView(frame:.zero,device:headset.renderer?.device); web = headset.web.base
+        super.init(frame:.zero)
+        backgroundColor = .black
+        picture.colorPixelFormat = .bgra8Unorm
+        picture.framebufferOnly = true
+        picture.autoResizeDrawable = false
+        picture.preferredFramesPerSecond = 60
+        picture.clearColor = MTLClearColor(red:0,green:0,blue:0,alpha:1)
+        // The lens check stays opaque so it is drawn exactly as in v0.4.
+        picture.isOpaque = headset.mode == .grid
+        picture.backgroundColor = headset.mode == .grid ? .black : .clear
+        picture.delegate = headset
+        addSubview(web); addSubview(picture)
+    }
+    required init?(coder:NSCoder) { nil }
+    override func layoutSubviews() { super.layoutSubviews(); picture.frame = bounds }
+}
 struct HeadsetSurface: UIViewRepresentable {
     let headset:Headset
-    func makeUIView(context:Context) -> MTKView {
-        let v = MTKView(frame:.zero,device:headset.renderer?.device)
-        v.colorPixelFormat = .bgra8Unorm
-        v.framebufferOnly = true
-        v.autoResizeDrawable = false
-        v.preferredFramesPerSecond = 60
-        v.clearColor = MTLClearColor(red:0,green:0,blue:0,alpha:1)
-        v.isMultipleTouchEnabled = false
-        v.delegate = headset
-        return v
-    }
-    func updateUIView(_ v:MTKView,context:Context) {}
-    static func dismantleUIView(_ v:MTKView,coordinator:()) { v.isPaused = true; v.delegate = nil }
+    func makeUIView(context:Context) -> HeadsetView { HeadsetView(headset) }
+    func updateUIView(_ v:HeadsetView,context:Context) {}
+    static func dismantleUIView(_ v:HeadsetView,coordinator:()) { v.picture.isPaused = true; v.picture.delegate = nil }
 }

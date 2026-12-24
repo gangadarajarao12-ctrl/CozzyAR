@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib, plistlib, sys
 
-VERSION, BUILD = "1.0.0", sys.argv[1] if len(sys.argv) > 1 else "100"
+VERSION, BUILD = "1.1.0", sys.argv[1] if len(sys.argv) > 1 else "100"
 root = Path(__file__).resolve().parents[1]
 objects = []
 
@@ -50,5 +50,7 @@ out.mkdir(exist_ok=True)
     CFBundleIdentifier="$(PRODUCT_BUNDLE_IDENTIFIER)", CFBundlePackageType="APPL", CFBundleInfoDictionaryVersion="6.0",
     CFBundleShortVersionString=VERSION, CFBundleVersion=BUILD, LSRequiresIPhoneOS=True, UILaunchScreen={},
     UISupportedInterfaceOrientations=["UIInterfaceOrientationLandscapeRight"], UIRequiresFullScreen=True, UIStatusBarHidden=True,
-    NSCameraUsageDescription="Shows your real room, keeps windows in place and sees your hands. Pictures are processed on this iPhone and never saved.")))
+    NSCameraUsageDescription="Shows your real room, keeps windows in place and sees your hands. Pictures are processed on this iPhone and never saved.",
+    NSLocalNetworkUsageDescription="Shows the screen of your own PC when you connect it.",
+    NSAppTransportSecurity=dict(NSAllowsLocalNetworking=True))))
 print("Project written:", VERSION, BUILD)

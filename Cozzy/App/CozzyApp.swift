@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import WebKit
 
 @main struct CozzyApp: App {
     var body: some Scene { WindowGroup { Root().preferredColorScheme(.dark) } }
@@ -29,6 +30,7 @@ struct Root: View {
 struct Home: View {
     let open:(Headset.Mode)->Void
     @State private var blocked = false
+    @State private var signing = false
     @State private var report = Report.shared.last
     private var version:String {
         let i = Bundle.main.infoDictionary
@@ -51,24 +53,26 @@ struct Home: View {
                 }
             }
             VStack(alignment:.leading,spacing:16) {
-                step("hand.point.up.left","Point at the button. It glows.")
-                step("hand.pinch","Pinch, then open, to click.")
-                step("arrow.up.and.down.and.arrow.left.and.right","Pinch the bar and move to drag.")
-                step("hand.raised","Hold an open palm still to bring the window to you.")
+                step("hand.point.up.left.fill","Point at something. It glows.")
+                step("hand.tap.fill","Pinch, then open, to click. Pinch and move to scroll.")
+                step("arrow.up.and.down.and.arrow.left.and.right","Pinch the bar to move a window. Use two hands to resize it.")
+                step("hand.raised.fill","Hold an open palm still to show or hide your apps.")
                 HStack(spacing:18) {
+                    Button("Sign in to websites") { signing = true }
                     Button("Check lenses") { open(.grid) }
-                    if let report { ShareLink("Share test report",item:report) }
+                    if let report { ShareLink("Report",item:report) }
                 }.font(.callout).padding(.top,6)
-            }.frame(maxWidth:330,alignment:.leading)
+            }.frame(maxWidth:380,alignment:.leading)
         }
         .padding(24)
+        .sheet(isPresented:$signing) { SignIn() }
     }
     private func step(_ icon:String,_ text:String) -> some View {
         HStack(spacing:14) { Image(systemName:icon).font(.title3).frame(width:32); Text(text).font(.body) }
     }
     private func begin() {
-        AVCaptureDevice.requestAccess(for:.video) { ok in
-            DispatchQueue.main.async { if ok { open(.live) } else { blocked = true } }
+        Task { @MainActor in
+            if await AVCaptureDevice.requestAccess(for:.video) { open(.live) } else { blocked = true }
         }
     }
 }
@@ -100,6 +104,34 @@ struct HeadsetScreen: View {
         .onDisappear { headset.stop() }
         .onChange(of:phase) { _,now in
             if now == .active { headset.start() } else if now == .background { headset.stop() }
+        }
+    }
+}
+
+/// An ordinary touch browser. Sign-ins made here are kept for the headset, only on this iPhone.
+struct SignIn: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var place = "https://m.youtube.com/"
+    var body: some View {
+        VStack(spacing:0) {
+            HStack(spacing:14) {
+                Picker("Website",selection:$place) {
+                    Text("YouTube").tag("https://m.youtube.com/"); Text("Crunchyroll").tag("https://www.crunchyroll.com/")
+                    Text("JioHotstar").tag("https://www.hotstar.com/in"); Text("Netflix").tag("https://www.netflix.com/"); Text("Prime").tag("https://www.primevideo.com/")
+                }.pickerStyle(.segmented)
+                Button("Done") { dismiss() }.fontWeight(.semibold)
+            }.padding(10)
+            Page(address:place).ignoresSafeArea()
+        }
+    }
+    struct Page: UIViewRepresentable {
+        let address:String
+        func makeCoordinator() -> Box { Box() }
+        final class Box { var last = "" }
+        func makeUIView(context:Context) -> WKWebView { WKWebView(frame:.zero,configuration:Web.configuration()) }
+        func updateUIView(_ v:WKWebView,context:Context) {
+            guard context.coordinator.last != address, let u = URL(string:address) else { return }
+            context.coordinator.last = address; v.load(URLRequest(url:u))
         }
     }
 }

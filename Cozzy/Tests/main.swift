@@ -20,18 +20,27 @@ func hand(at tip:V2,gap:Float,open:Bool = false,size s:Float = 0.2,depth:Float? 
     return HandReading(joints:j,depth:depth,tipDepth:tipDepth)
 }
 
+let dock = Win(id:0,kind:.launcher,half:V2(0.3,0.17),spots:[Spot(id:"a",c:V2(-0.15,0.05),h:V2(0.05,0.05)),Spot(id:"b",c:V2(0.15,0.05),h:V2(0.05,0.05))],view:nil)
 struct Sim {
-    var t = 0.0, head = Pose(), stage = Stage(), hands = Hands(), events:[Stage.Event] = []
-    mutating func run(_ seconds:Double,steady:Bool = true,_ make:(Double)->HandReading?) {
+    var t = 0.0, head = Pose(), desk = Desk(dock:dock), hands = Hands(), events:[Desk.Event] = []
+    mutating func run(_ seconds:Double,steady:Bool = true,_ make:(Double)->[HandReading]) {
         let end = t+seconds; var n = 0
         while t < end {
             t += 1.0/60; n += 1
-            if n % 2 == 0, let r = make(t) { hands.add([r],head:head,at:t-0.03) }
-            events += stage.step(t,head:head,steady:steady,hands:&hands.slots)
+            if n%2 == 0 { let r = make(t); if !r.isEmpty { hands.add(r,head:head,at:t-0.03) } }
+            events += desk.step(t,head:head,steady:steady,hands:&hands.slots)
         }
     }
-    mutating func place() { run(6) { _ in nil } }
-    func spot(_ p:V2) -> V2 { head.project(stage.panel.pose.p+stage.panel.pose.x*p.x+stage.panel.pose.y*p.y-head.p)! }
+    mutating func place() { run(6) { _ in [] } }
+    /// Places, hides the dock and opens one web window.
+    mutating func web() -> Int {
+        place(); desk.showDock(false,head:head)
+        let id = desk.open(.web,half:V2(0.38,0.26),spots:[Spot(id:"x",c:V2(0.3,0.23),h:V2(0.02,0.02))],view:Area(c:V2(0,-0.02),h:V2(0.36,0.2025)),head:head)!
+        run(1.2) { _ in [] }; events = []
+        return id
+    }
+    func spot(_ id:Int,_ p:V2) -> V2 { let w = desk[id]!; return head.project(w.pose.p+(w.pose.x*p.x+w.pose.y*p.y)*w.size-head.p)! }
+    mutating func pinch(_ at:V2) { run(0.4) { _ in [hand(at:at,gap:0.9)] }; run(0.2) { _ in [hand(at:at,gap:0.15)] }; run(0.25) { _ in [hand(at:at,gap:0.9)] } }
 }
 
 // Saved eye settings still decode and give the accepted numbers.
@@ -42,71 +51,114 @@ check(lens.viewer.warp == SIMD2(0.34,0.55),"lens correction is unchanged")
 check(viewport(CGSize(width:1320,height:2868),scale:1) == CGSize(width:2868,height:1320),"full screen size")
 
 // Placement.
-var s = Sim(); s.run(3) { _ in nil }
-check(s.stage.following,"window follows at first")
-s.run(3) { _ in nil }
-check(!s.stage.following && s.events.filter { $0 == .placed }.count == 1,"window is placed once the head is still")
-let home = s.stage.panel.pose.p
-s.head = Pose(x:V3(0.8,0,-0.6),y:V3(0,1,0),z:V3(0.6,0,0.8),p:V3(0.2,0,0)); s.run(1) { _ in nil }
-check(len(s.stage.panel.pose.p-home) < 0.001,"window stays put when the head moves")
-var lost = Sim(); lost.run(9,steady:false) { _ in nil }
-check(lost.stage.following,"window waits for good room tracking")
+var s = Sim(); s.run(3) { _ in [] }
+check(s.desk.following,"apps follow at first")
+s.run(3) { _ in [] }
+check(!s.desk.following && s.events == [.placed(0)],"apps are placed once the head is still")
+let home = s.desk[0]!.pose.p
+s.head = Pose(x:V3(0.8,0,-0.6),y:V3(0,1,0),z:V3(0.6,0,0.8),p:V3(0.2,0,0)); s.run(1) { _ in [] }
+check(len(s.desk[0]!.pose.p-home) < 0.001,"apps stay put when the head moves")
+var lost = Sim(); lost.run(9,steady:false) { _ in [] }
+check(lost.desk.following,"placement waits for good room tracking")
 
-// Tap.
-s = Sim(); s.place(); let b = s.spot(Panel.button.center)
-s.run(0.6) { _ in hand(at:b,gap:0.9) }
-check(s.stage.hover > 0.9,"pointing at the button glows")
-s.run(0.3) { _ in hand(at:b,gap:0.15) }
-check(!s.stage.dimmed && s.stage.press > 0.8,"pinch presses without clicking yet")
-s.run(0.3) { _ in hand(at:b,gap:0.9) }
-check(s.stage.dimmed && s.events.filter { $0 == .tap }.count == 1,"opening the fingers clicks once")
-s.run(1) { t in hand(at:b,gap:0.40+0.03*Float(sin(t*40))) }
-check(s.events.filter { $0 == .tap }.count == 1,"half closed fingers never click")
+// Click.
+s = Sim(); s.place(); let b = s.spot(0,V2(0.15,0.05)); s.events = []
+s.run(0.6) { _ in [hand(at:b,gap:0.9)] }
+check(s.desk[0]!.hover > 0.9 && s.desk[0]!.lit == 1,"pointing at an app glows")
+s.run(0.3) { _ in [hand(at:b,gap:0.15)] }
+check(s.events.isEmpty && s.desk[0]!.press > 0.8,"pinch presses without clicking yet")
+s.run(0.3) { _ in [hand(at:b,gap:0.9)] }
+check(s.events == [.tap(0,"b")],"opening the fingers clicks once")
+s.run(1) { t in [hand(at:b,gap:0.40+0.03*Float(sin(t*40)))] }
+check(s.events.count == 1,"half closed fingers never click")
+s = Sim(); s.place(); s.events = []
+s.run(0.4) { _ in [hand(at:b,gap:0.9)] }; s.run(0.2) { _ in [hand(at:b,gap:0.15)] }; s.run(0.8) { _ in [] }
+check(s.events.isEmpty,"a hand that disappears does not click")
+s = Sim(); s.place(); s.events = []
+s.run(0.4) { _ in [hand(at:b,gap:0.9)] }; s.run(0.2) { _ in [hand(at:b,gap:0.15)] }
+s.run(0.15) { _ in [] }; s.run(0.1) { _ in [hand(at:b,gap:0.15)] }; s.run(0.2) { _ in [hand(at:b,gap:0.9)] }
+check(s.events == [.tap(0,"b")],"a short dropout keeps the pinch")
 
-// Lost hand must not click.
-s = Sim(); s.place()
-s.run(0.4) { _ in hand(at:b,gap:0.9) }; s.run(0.2) { _ in hand(at:b,gap:0.15) }; s.run(0.8) { _ in nil }
-check(!s.events.contains(.tap),"a hand that disappears does not click")
-s = Sim(); s.place()
-s.run(0.4) { _ in hand(at:b,gap:0.9) }; s.run(0.2) { _ in hand(at:b,gap:0.15) }
-s.run(0.15) { _ in nil }; s.run(0.1) { _ in hand(at:b,gap:0.15) }; s.run(0.2) { _ in hand(at:b,gap:0.9) }
-check(s.events.filter { $0 == .tap }.count == 1,"a short dropout keeps the pinch")
+// Websites.
+s = Sim(); var w = s.web(); s.pinch(s.spot(w,V2(0.18,-0.12)))
+if case .click(let id,let uv)? = s.events.first { check(id == w && abs(uv.x-0.75) < 0.02 && abs(uv.y-0.747) < 0.03,"pinch clicks the right place on a page (\(uv.x), \(uv.y))") }
+else { check(false,"pinch clicks a page") }
+s = Sim(); w = s.web(); let m = s.spot(w,V2(0,0)); s.run(0.4) { _ in [hand(at:m,gap:0.9)] }; var start = s.t
+s.run(0.8) { t in [hand(at:m+V2(0,0.15)*Float(min(1,(t-start)/0.6)),gap:0.15)] }; s.run(0.3) { _ in [hand(at:m+V2(0,0.15),gap:0.9)] }
+var total = V2(0,0), clicks = 0
+for e in s.events { if case .drag(_,_,let d) = e { total += d }; if case .click = e { clicks += 1 } }
+check(total.y > 0.25 && total.y < 0.5 && clicks == 0,"pinch and move scrolls a page without clicking (\(total.y))")
+check(s.desk[w]!.pose.p.y > -0.02 && s.desk[w]!.pose.p.y < 0.02,"scrolling does not move the window")
 
-// Drag.
-s = Sim(); s.place(); let g = s.spot(V2(-0.15,0.10)); let before = s.stage.panel.pose.p
-s.run(0.4) { _ in hand(at:g,gap:0.9) }
-var start = s.t
-s.run(0.8) { t in hand(at:g+V2(0.25,0)*Float(min(1,(t-start)/0.6)),gap:0.15) }
-s.run(0.5) { _ in hand(at:g+V2(0.25,0),gap:0.9) }
-let after = s.stage.panel.pose.p
-check(after.x-before.x > 0.15 && after.x-before.x < 0.36,"pinch and move drags the window (\(after.x-before.x))")
-check(!s.stage.dimmed,"dragging does not click")
-check(abs(dot(s.stage.panel.pose.z,unit(s.head.p-after))-1) < 0.02,"dragged window faces the viewer")
-s = Sim(); s.place(); s.run(0.4) { _ in hand(at:g,gap:0.9) }; start = s.t
-s.run(1) { t in hand(at:g,gap:0.15,depth:0.5-0.2*Float(min(1,(t-start)/0.7))) }
-check(len(s.stage.panel.pose.p) < 0.75,"pulling the pinch closer brings the window closer (\(len(s.stage.panel.pose.p)))")
+// Move and resize.
+s = Sim(); w = s.web(); let bar = s.spot(w,s.desk[w]!.barAt), before = s.desk[w]!.pose.p
+s.run(0.4) { _ in [hand(at:bar,gap:0.9)] }; start = s.t
+s.run(0.8) { t in [hand(at:bar+V2(0.25,0)*Float(min(1,(t-start)/0.6)),gap:0.15)] }; s.run(0.5) { _ in [hand(at:bar+V2(0.25,0),gap:0.9)] }
+let after = s.desk[w]!.pose.p
+check(after.x-before.x > 0.18 && after.x-before.x < 0.36 && s.events.contains(.placed(w)),"the bar moves the window (\(after.x-before.x))")
+check(abs(dot(s.desk[w]!.pose.z,unit(s.head.p-after))-1) < 0.02,"a moved window faces the viewer")
+s = Sim(); w = s.web(); s.run(0.4) { _ in [hand(at:bar,gap:0.9)] }; start = s.t
+s.run(1) { t in [hand(at:bar,gap:0.15,depth:0.5-0.2*Float(min(1,(t-start)/0.7)))] }
+check(len(s.desk[w]!.pose.p) < 0.8,"pulling the pinch closer brings the window closer (\(len(s.desk[w]!.pose.p)))")
+s = Sim(); w = s.web(); let l = s.spot(w,V2(-0.2,0)), r = s.spot(w,V2(0.2,0))
+s.run(0.4) { _ in [hand(at:l,gap:0.9),hand(at:r,gap:0.9)] }; start = s.t
+s.run(1) { t in let k = V2(0.10,0)*Float(max(0,min(1,(t-start-0.3)/0.5))); return [hand(at:l-k,gap:0.15),hand(at:r+k,gap:0.15)] }
+check(s.desk[w]!.sizeGoal > 1.3 && s.desk[w]!.sizeGoal < 1.8,"two hands resize the window (\(s.desk[w]!.sizeGoal))")
 
-// Bring here, and lying down.
-s = Sim(); s.place()
+// Many windows, bring everything here, cinema.
+s = Sim(); s.place(); s.desk.showDock(false,head:s.head)
+var ids:[Int] = []
+for _ in 0..<10 { if let i = s.desk.open(.web,half:V2(0.38,0.26),spots:[],view:nil,head:s.head) { ids.append(i) } }
+check(ids.count == 8,"eight windows open, more are refused")
+let dirs = ids.map { unit(s.desk[$0]!.goal.p) }
+check(dirs.indices.allSatisfy { i in dirs.indices.allSatisfy { $0 == i || len(dirs[i]-dirs[$0]) > 0.45 } },"new windows never cover each other")
 s.head = Pose(x:V3(1,0,0),y:V3(0,0,1),z:V3(0,-1,0),p:V3(0,0,0))
-s.run(2.5) { _ in hand(at:V2(-0.1,0.1),gap:0.9,open:true) }
-let up = s.stage.panel.pose
-check(up.p.y > 0.95,"open palm brings the window here, even on the ceiling")
-check(dot(up.x,s.head.x) > 0.99 && dot(up.y,s.head.y) > 0.99,"window lines up with someone lying down")
-check(s.events.filter { $0 == .placed }.count == 2,"holding the palm brings it once")
-s = Sim(); s.place(); s.run(2) { t in hand(at:V2(0.4*Float(sin(t*4)),0.1),gap:0.9,open:true) }
-check(s.events.filter { $0 == .placed }.count == 1,"a moving open hand is ignored")
+_ = s.desk.bringAll(head:s.head); s.run(2) { _ in [] }
+let up = s.desk[ids[0]]!.pose
+check(up.p.y > 1.05 && dot(up.y,s.head.y) > 0.99,"bring here works lying down, facing the ceiling")
+s = Sim(); w = s.web(); let normal = s.desk[w]!.goal.p
+s.desk.cinema(w,head:s.head); s.run(1.5) { _ in [] }
+check(s.desk.dim > 0.95 && s.desk[w]!.size > 2.8 && len(s.desk[w]!.pose.p) > 2.3,"cinema makes a big screen in a dark room")
+s.desk.cinema(w,head:s.head); s.run(1.5) { _ in [] }
+check(s.desk.dim < 0.05 && len(s.desk[w]!.pose.p-normal) < 0.01,"leaving cinema puts everything back")
 
-// Fingertip touch at arm's length: pull close, then push through the button.
-s = Sim(); s.place()
-s.run(0.4) { _ in hand(at:g,gap:0.9) }; start = s.t
-s.run(1) { t in hand(at:g,gap:0.15,depth:0.6-0.25*Float(min(1,(t-start)/0.7))) }
-s.run(0.4) { _ in hand(at:g,gap:0.9,depth:0.35) }
-let near = s.spot(Panel.button.center)
-let wall = -(s.stage.panel.pose.p+s.stage.panel.pose.y*Panel.button.center.y).z
-start = s.t
-s.run(1) { t in hand(at:near,gap:0.9,tipDepth:wall-0.10+0.13*Float(min(1,(t-start)/0.6))) }
-check(s.events.filter { $0 == .tap }.count == 1,"pushing a fingertip through the button clicks once")
+// Open palm.
+s = Sim(); w = s.web(); s.run(1.6) { _ in [hand(at:V2(-0.1,0.1),gap:0.9,open:true)] }
+check(s.desk[0]!.shown && s.events.filter { $0 == .palm }.count == 1,"open palm shows the apps once")
+s.run(0.6) { _ in [] }; s.run(1.6) { _ in [hand(at:V2(-0.1,0.1),gap:0.9,open:true)] }
+check(!s.desk[0]!.shown,"open palm again hides the apps")
+s = Sim(); w = s.web(); s.run(2) { t in [hand(at:V2(0.4*Float(sin(t*4)),0.1),gap:0.9,open:true)] }
+check(!s.events.contains(.palm),"a moving open hand is ignored")
+
+// Fingertip touch.
+s = Sim(); s.place(); s.desk.change(0) { $0.goal = Pose.facing(Pose(),at:V3(0,0,-0.45)) }; s.run(1) { _ in [] }; s.events = []
+let near = s.spot(0,V2(0.15,0.05)); start = s.t
+let wall = -(s.desk[0]!.pose.p+s.desk[0]!.pose.x*0.15).z
+s.run(1) { t in [hand(at:near,gap:0.9,tipDepth:wall-0.10+0.13*Float(min(1,(t-start)/0.6)))] }
+check(s.events == [.tap(0,"b")],"pushing a fingertip through an app opens it once")
+
+// Lens and picture maths for live websites.
+let wp = V2(0.34,0.55)
+for v in [V2(0.1,0.05),V2(0.5,-0.3),V2(-0.7,0.2)] {
+    let g = throughLens(v,wp), q = (g*g).sum(); check(len(g*(1+q*(wp.x+q*wp.y))-v) < 1e-4,"lens maths runs backwards exactly")
+}
+let sq = [V2(0,0),V2(512,0),V2(512,288),V2(0,288)], to = [V2(100,90),V2(290,80),V2(280,210),V2(110,200)]
+let hm = homography(sq,to)!
+check(zip(sq,to).allSatisfy { p,q in let x = Double(p.x), y = Double(p.y), k = hm[6]*x+hm[7]*y+1
+    return abs((hm[0]*x+hm[1]*y+hm[2])/k-Double(q.x)) < 0.01 && abs((hm[3]*x+hm[4]*y+hm[5])/k-Double(q.y)) < 0.01 },"websites are fitted onto the glass")
+check(destination("lofi music",youtube:true)?.absoluteString == "https://m.youtube.com/results?search_query=lofi%20music","YouTube search")
+check(destination("wikipedia.org",youtube:false)?.absoluteString == "https://wikipedia.org" && destination(" ",youtube:false) == nil,"web address")
+
+// Games.
+var g = Bubbles(); g.start(0); var tt = 0.0
+while tt < 5 { tt += 1.0/60; _ = g.step(tt,head:Pose(),tips:[]) }
+check(g.balls.count >= 5,"bubbles appear in the room")
+let target = g.balls[0]; check(g.shoot(V3(0,0,0),unit(target.p)) && g.score == 1,"pinching a bubble pops it")
+_ = g.step(tt+0.3,head:Pose(),tips:[g.balls[0].p]); check(g.score == 2,"touching a bubble pops it")
+_ = g.step(61,head:Pose(),tips:[]); check(!g.playing && g.best == 2,"the round ends after a minute")
+var mem = Memory(); let pair = mem.cards.indices.filter { mem.cards[$0] == mem.cards[0] }, other = mem.cards.firstIndex { $0 != mem.cards[0] }!
+mem.flip(0,0); mem.flip(other,0); check(mem.open.count == 2 && mem.done.isEmpty,"wrong pair stays visible briefly")
+mem.step(2); check(mem.open.isEmpty,"wrong pair turns back"); mem.flip(pair[0],3); mem.flip(pair[1],3); check(mem.done.count == 2,"matching pair stays open")
 
 // Tracking details.
 var hs = Hands(); hs.add([hand(at:V2(-0.3,0),gap:1),hand(at:V2(0.3,0),gap:1)],head:Pose(),at:1)

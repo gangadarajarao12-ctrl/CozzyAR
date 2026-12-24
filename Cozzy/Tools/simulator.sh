@@ -17,9 +17,14 @@ shot() {
     xcrun simctl io "$id" screenshot "build/$name.png"
 }
 shot home 12
-shot window 9 --demo
+shot apps 9 --demo
 cp "$data/Library/Application Support/last-test.txt" build/report.txt || true
-shot dimmed 12 --demo --pinch
+shot web 14 --demo --web
+shot youtube 24 --demo --youtube
+shot windows 16 --demo --windows
+shot keys 14 --demo --keys
+shot games 12 --demo --games
+shot cinema 14 --demo --cinema
 shot grid 6 --grid
 shot offsets 6 --offsets
 python3 -m pip install --quiet --break-system-packages pillow || true

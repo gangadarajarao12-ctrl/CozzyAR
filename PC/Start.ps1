@@ -1,5 +1,5 @@
 # Launch manually on a trusted home network. This script never adds a firewall rule.
-param([ValidateRange(1,64)][int]$Monitor=1,[ValidateRange(55,75)][int]$GameIPD=63)
+param([ValidateRange(1,64)][int]$Monitor=1,[ValidateRange(55,75)][int]$GameIPD=63,[switch]$Easy)
 $ErrorActionPreference = "Stop"
 $venv = Join-Path $PSScriptRoot '.venv'
 $python = Join-Path $venv 'Scripts\python.exe'
@@ -16,4 +16,4 @@ else {
     Write-Host "Private network addresses: $($hostsFound -join ', ')"
     $choice = Read-Host "PC address on your phone's Wi-Fi network"
 }
-& $python (Join-Path $PSScriptRoot 'companion.py') --bind $choice --monitor $Monitor --game-ipd $GameIPD
+& $python (Join-Path $PSScriptRoot 'companion.py') --bind $choice --monitor $Monitor --game-ipd $GameIPD $(if ($Easy) { '--easy' })
