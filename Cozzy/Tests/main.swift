@@ -48,7 +48,8 @@ let saved = #"{"viewer":{"displayWidth":158.3635,"separation":68,"trayAligned":t
 let lens = try! JSONDecoder().decode(Lens.self,from:Data(saved.utf8))
 check(lens.viewer.centers() == SIMD4(-32,6,34,5),"saved eye offsets are kept")
 check(lens.viewer.warp == SIMD2(0.34,0.55),"lens correction is unchanged")
-check(viewport(CGSize(width:1320,height:2868),scale:1) == CGSize(width:2868,height:1320),"full screen size")
+let fullScreen = viewport(CGSize(width:1320,height:2868),scale:1)
+check(fullScreen.width == 2868 && fullScreen.height == 1320,"full screen size")
 
 // Placement.
 var s = Sim(); s.run(3) { _ in [] }
