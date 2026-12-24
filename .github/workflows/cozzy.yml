@@ -1,0 +1,40 @@
+name: Cozzy AR 1.0
+on:
+  workflow_dispatch:
+  push:
+    branches: [rebuild/native-foundation]
+    paths: ['Cozzy/**', '.github/workflows/cozzy.yml']
+permissions:
+  contents: read
+concurrency:
+  group: cozzy
+  cancel-in-progress: true
+jobs:
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test and package
+        run: bash Cozzy/Tools/build.sh "$((100 + GITHUB_RUN_NUMBER))"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: CozzyAR-iPhone
+          path: |
+            Cozzy/build/CozzyAR.ipa
+            Cozzy/build/SHA256.txt
+          retention-days: 3
+          if-no-files-found: error
+      - name: Simulator pictures
+        timeout-minutes: 12
+        run: bash Cozzy/Tools/simulator.sh
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: CozzyAR-pictures
+          path: |
+            Cozzy/build/*.png
+            Cozzy/build/*.txt
+          retention-days: 3
