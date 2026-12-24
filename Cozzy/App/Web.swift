@@ -190,7 +190,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         },
         scroll(x,y,dx,dy) {
           let e = find(x,y);
-          if (e && e.tagName === 'IFRAME') { into(e,{act:'scroll',dx,dy},x,y); }
+          if (e && e.tagName === 'IFRAME') { into(e,{act:'scroll',dx,dy},x,y); return; }
           while (e && e !== document.body && e !== document.documentElement) {
             const s = getComputedStyle(e);
             if (/(auto|scroll)/.test(s.overflowY) && e.scrollHeight > e.clientHeight+4) {
