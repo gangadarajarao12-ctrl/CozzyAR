@@ -243,16 +243,18 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
         float bar = (1.0-smoothstep(-aa,aa,boxSDF(g,gh,gh.y)))*alpha*(0.50+0.42*w.state.z);
         color = mix(color,float3(0.97),bar);
         solid = mix(solid,1.0,bar);
-        // Calm Vision Pro-style cursor bead: soft halo + delicate pearl-to-mint dot (no harsh rings).
+        // High-contrast Smart Aim Dot: subtle dark backing rim + glowing pearl/mint dot so aim stays readable on bright & dark YouTube video.
         float ring = length(p-w.cursor.xy)/along;
         float charge = saturate(w.cursor.w);
-        float3 reticleTint = mix(float3(1.0),float3(0.48,1.0,0.85),smoothstep(0.28,0.95,charge));
-        float halo = exp(-ring*ring*16000.0)*w.cursor.z*(0.16+0.26*charge)*alpha;
-        float dotSize = mix(0.0046,0.0062,charge);
-        float centerDot = (1.0-smoothstep(dotSize-px*1.5,dotSize+px*1.5,ring))*w.cursor.z*(0.58+0.38*charge)*alpha;
+        float3 reticleTint = mix(float3(1.0),float3(0.45,1.0,0.85),smoothstep(0.28,0.95,charge));
+        float halo = exp(-ring*ring*13000.0)*w.cursor.z*(0.20+0.28*charge)*alpha;
+        float dotSize = mix(0.0056,0.0074,charge);
+        float contrastRim = (1.0-smoothstep(dotSize+px*0.6,dotSize+px*2.8,ring))*w.cursor.z*0.44*alpha;
+        float centerDot = (1.0-smoothstep(dotSize-px*1.5,dotSize+px*1.5,ring))*w.cursor.z*(0.76+0.24*charge)*alpha;
+        color = mix(color,float3(0.04,0.05,0.07),contrastRim);
         color += reticleTint*halo;
         color = mix(color,reticleTint,centerDot);
-        solid = mix(solid,1.0,saturate(centerDot+halo*0.5));
+        solid = mix(solid,1.0,saturate(max(contrastRim,centerDot)+halo*0.5));
     }
 
     // Hands: clean natural passthrough (no irritating outline wires around the palm).
@@ -263,6 +265,8 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
         for (int h=0;h<2;h++) {
             float on = u.hand[h].x;
             if (on < 0.01) continue;
+            bool isScrolling = u.hand[h].y < -0.05;
+            float scrollGlow = saturate(-u.hand[h].y);
             float charge = saturate(u.hand[h].y);
             float size = u.hand[h].z, d = field[h];
             float cover;
@@ -287,20 +291,23 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
             color = mix(color,own,cover*inside*on);
             solid = mix(solid,1.0,cover*inside*on);
 
-            // Soft minimal fingertip glow + luminous bead blooming between thumb & index on pinch.
-            float3 tint = mix(float3(0.96,0.98,1.0),float3(0.48,1.0,0.85),smoothstep(0.28,0.96,charge));
+            // Soft minimal fingertip glow: pearl-to-mint on Pinch, serene sky-cyan on Two-Finger Scroll.
+            // Zero circles or wires drawn around the palm.
+            float3 pinchTint = mix(float3(0.96,0.98,1.0),float3(0.48,1.0,0.85),smoothstep(0.28,0.96,charge));
+            float3 tint = isScrolling ? mix(pinchTint,float3(0.38,0.86,1.0),scrollGlow) : pinchTint;
+            float beadCharge = isScrolling ? scrollGlow : charge;
             float2 iTip = u.tips[h].xy, tTip = u.tips[h].zw;
             bool bothTips = all(iTip < float2(5.0)) && all(tTip < float2(5.0));
             for (int n=0;n<2;n++) {
                 float2 tip = n == 0 ? iTip : tTip;
                 float r = length(q-tip);
-                float tipGlow = exp(-r*r*3800.0)*on*(0.14+0.20*charge);
-                float tipCore = (1.0-smoothstep(0.0032-px,0.0032+px,r))*on*(0.35+0.50*charge);
+                float tipGlow = exp(-r*r*3800.0)*on*(0.14+0.20*beadCharge);
+                float tipCore = (1.0-smoothstep(0.0032-px,0.0032+px,r))*on*(0.35+0.50*beadCharge);
                 color += tint*tipGlow;
                 color = mix(color,tint,tipCore);
                 solid = mix(solid,1.0,saturate(tipCore));
             }
-            if (bothTips && charge > 0.25) {
+            if (!isScrolling && bothTips && charge > 0.25) {
                 float2 mid = (iTip+tTip)*0.5;
                 float mr = length(q-mid);
                 float bloom = smoothstep(0.25,0.95,charge);
@@ -311,19 +318,6 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
                 solid = mix(solid,1.0,bead);
             }
         }
-    }
-    // Calm translucent arc while an open palm is held still to show/hide apps.
-    if (u.palm.w > 0.0) {
-        float2 k = q-u.palm.xy;
-        float pr = length(k);
-        float arcR = u.palm.z*0.82;
-        float ring = 1.0-smoothstep(0.0018,0.0018+px*2.2,abs(pr-arcR));
-        float turn = fract(atan2(k.x,k.y)/6.2831853+1.0);
-        float lead = 1.0-smoothstep(u.palm.w-0.01,u.palm.w+0.02,turn);
-        float alphaArc = ring*(0.10+0.68*lead)*smoothstep(0.0,0.18,u.palm.w);
-        color += float3(0.75,0.96,0.94)*ring*lead*0.18;
-        color = mix(color,float3(0.95,0.99,1.0),alphaArc);
-        solid = mix(solid,1.0,alphaArc);
     }
 
     float noise = fract(52.9829189*fract(dot(in.position.xy,float2(0.06711056,0.00583715))))-0.5;

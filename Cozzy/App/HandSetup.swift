@@ -57,10 +57,10 @@ struct HandSetupView: View {
                         Text(model.badge)
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal,12).padding(.vertical,5)
-                            .background(model.state == .pinched ? Color.mint.opacity(0.85) : Color.black.opacity(0.65), in:Capsule())
+                            .background(model.badgeTint, in:Capsule())
                             .foregroundStyle(model.state == .pinched ? .black : .white)
                         Spacer()
-                        Text("Clicks: \(model.clicks)")
+                        Text("Clicks: \(model.clicks) · Scrolls: \(model.scrolls)")
                             .font(.subheadline.monospacedDigit().weight(.semibold))
                             .padding(.horizontal,10).padding(.vertical,5)
                             .background(.black.opacity(0.65), in:Capsule())
@@ -89,10 +89,12 @@ struct HandSetupView: View {
                         }
                         ProgressView(value:Double(model.progress))
                             .tint(model.state == .pinched ? .mint : (model.state == .closing ? .cyan : .white))
-                        Text(String(format:"Trigger %.2f · Reading %@%@",model.closeThreshold,model.liveMetric.map { String(format:"%.2f",$0) } ?? "--",model.liveMeters.map { String(format:" · %.1f cm",$0*100) } ?? ""))
+                        Text(String(format:"Trigger %.2f · Reading %@%@ · Curl %d%%",model.closeThreshold,model.liveMetric.map { String(format:"%.2f",$0) } ?? "--",model.liveMeters.map { String(format:" · %.1f cm",$0*100) } ?? "",Int((model.indexCurl*100).rounded())))
                             .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                         Text(model.reason)
                             .font(.caption2.monospacedDigit()).foregroundStyle(.mint)
+                        Text("Pinch/Air-Tap = Click · 2 Fingers = Scroll · 4/4 Palm = Apps")
+                            .font(.caption2).foregroundStyle(.secondary)
                     }
 
                     VStack(alignment:.leading,spacing:4) {
@@ -156,6 +158,9 @@ struct HandSetupView: View {
     @Published var progress:Float = 0
     @Published var state:GestureState = .absent
     @Published var clicks = 0
+    @Published var scrolls = 0
+    @Published var indexCurl:Float = 0
+    @Published var airTapFlash = false
     @Published var preset:PinchPreset = HandConfig.preset()
     @Published var aimMode:AimMode = HandConfig.aimMode()
     @Published var trackerMode:TrackerMode = HandConfig.trackerMode()
@@ -176,14 +181,27 @@ struct HandSetupView: View {
     private var engine = HandGestureEngine(closeThreshold:HandConfig.closeThreshold(),releaseGap:HandConfig.preset().releaseGap)
     private var openSample:Float?
     private var running = false
+    private var airTapUntil = -10.0
+    private var lastScrollTick = -10.0
+    private var prevScrollRay:V3?
 
     var badge:String {
+        if airTapFlash { return "AIR-TAP!" }
         switch state {
         case .absent: return "Show one hand"
         case .hover: return "Hand ready"
         case .closing: return "Closing \(Int((progress*100).rounded()))%"
         case .pinched: return "PINCHED"
-        case .openPalm: return "Open palm"
+        case .twoFingerScroll: return "2-FINGER SCROLL"
+        case .openPalm: return "Open palm (4/4)"
+        }
+    }
+    var badgeTint:Color {
+        if airTapFlash { return Color.cyan.opacity(0.85) }
+        switch state {
+        case .pinched: return Color.mint.opacity(0.85)
+        case .twoFingerScroll: return Color.blue.opacity(0.85)
+        default: return Color.black.opacity(0.65)
         }
     }
     var calButtonTitle:String {
@@ -288,14 +306,21 @@ struct HandSetupView: View {
             guard let self else { return }
             self.engine.ingest(obs,head:Pose(),at:t)
             var ev:PinchMachine.Event = .none
+            var didAirTap = false
             for i in self.engine.slots.indices {
                 self.engine.slots[i].tick(t)
                 if self.engine.slots[i].pendingEvent != .none {
                     ev = self.engine.slots[i].pendingEvent
                     self.engine.slots[i].pendingEvent = .none
                 }
+                if self.engine.slots[i].pendingAirTap {
+                    didAirTap = true
+                    self.engine.slots[i].pendingAirTap = false
+                }
             }
-            if ev == .ended { self.clicks += 1 }
+            if ev == .ended || didAirTap { self.clicks += 1 }
+            if didAirTap { self.airTapUntil = t + 0.55 }
+            self.airTapFlash = t < self.airTapUntil
             self.points = drawPts
             self.confs = drawConfs
             self.liveMetric = metric
@@ -304,10 +329,26 @@ struct HandSetupView: View {
             if let active = self.engine.slots.first(where:{ $0.alive(t) }) {
                 self.progress = active.pinch.progress
                 self.state = active.gestureState
-                self.reason = active.pinch.debugReason
+                self.indexCurl = active.indexCurl
+                if active.twoFingerScrolling {
+                    let sr = active.scrollRay(t)
+                    if let prev = self.prevScrollRay, len(sr - prev) > 0.035, t - self.lastScrollTick > 0.22 {
+                        self.scrolls += 1
+                        self.lastScrollTick = t
+                        self.prevScrollRay = sr
+                    } else if self.prevScrollRay == nil {
+                        self.prevScrollRay = sr
+                    }
+                    self.reason = "2-Finger Scroll locked · Move hand"
+                } else {
+                    self.prevScrollRay = nil
+                    self.reason = didAirTap ? "AIR-TAP click!" : active.pinch.debugReason
+                }
             } else {
                 self.progress = 0
                 self.state = .absent
+                self.indexCurl = 0
+                self.prevScrollRay = nil
                 self.reason = "No hand"
             }
         }

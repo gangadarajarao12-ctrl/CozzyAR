@@ -80,16 +80,36 @@ s.run(0.4) { _ in [hand(at:b,gap:0.9)] }; s.run(0.25) { _ in [hand(at:b,gap:0.12
 s.run(0.15) { _ in [] }; s.run(0.15) { _ in [hand(at:b,gap:0.12)] }; s.run(0.25) { _ in [hand(at:b,gap:0.9)] }
 check(s.events == [.tap(0,"b")],"a short dropout keeps the pinch")
 
-// Websites.
+// Websites: Pinching a page always clicks (even with slight hand wobble); dedicated 2-Finger Glide scrolls cleanly!
 s = Sim(); var w = s.web(); s.pinch(s.spot(w,V2(0.18,-0.12)))
 if case .click(let id,let uv)? = s.events.first { check(id == w && abs(uv.x-0.75) < 0.025 && abs(uv.y-0.747) < 0.03,"pinch clicks the right place on a page (\(uv.x), \(uv.y))") }
 else { check(false,"pinch clicks a page") }
-s = Sim(); w = s.web(); let m = s.spot(w,V2(0,0)); s.run(0.4) { _ in [hand(at:m,gap:0.9)] }; var start = s.t
-s.run(0.85) { t in [hand(at:m+V2(0,0.16)*Float(min(1,(t-start)/0.6)),gap:0.12)] }; s.run(0.3) { _ in [hand(at:m+V2(0,0.16),gap:0.9)] }
+
+// Wobbling hand while pinching on YouTube still clicks without being hijacked into scrolling.
+s = Sim(); w = s.web(); let pmW = s.spot(w,V2(0.12,-0.08)); s.events = []
+s.run(0.35) { _ in [hand(at:pmW,gap:0.9)] }
+s.run(0.22) { _ in [hand(at:pmW,gap:0.12)] }
+s.run(0.22) { _ in [hand(at:pmW+V2(0.05,-0.04),gap:0.12)] }
+s.run(0.25) { _ in [hand(at:pmW+V2(0.05,-0.04),gap:0.9)] }
+check(s.events.count == 1 && { if case .click(let cid,_) = s.events[0] { return cid == w }; return false }(),"pinch + wobble on YouTube still clicks without scroll hijack")
+
+// Dedicated Two-Finger Scroll pose (✌️ Index + Middle extended, Ring + Pinky curled):
+func twoFingerHand(at tip:V2,s size:Float = 0.2,side:HandSide = .right) -> HandObservation {
+    var j = hand(at:tip,gap:0.95,open:false,size:size,side:side).samples.map { $0?.pos }
+    let w = j[0]!
+    let dirM = V2(0,1)
+    j[9] = w + dirM*size
+    for k in 1...3 { j[9+k] = w + dirM*size*(1 + 0.3*Float(k)) }
+    return HandObservation(joints:j,side:side,depth:0.45,tipDepth:nil,conf:1.0)
+}
+s = Sim(); w = s.web(); let m = s.spot(w,V2(0,0)); s.events = []
+s.run(0.25) { _ in [twoFingerHand(at:m)] }; var start = s.t
+s.run(0.75) { t in [twoFingerHand(at:m+V2(0,0.16)*Float(min(1,(t-start)/0.6)))] }
+s.run(0.25) { _ in [hand(at:m+V2(0,0.16),gap:0.9,open:false)] }
 var total = V2(0,0), clicks = 0
 for e in s.events { if case .drag(_,_,let d) = e { total += d }; if case .click = e { clicks += 1 } }
-check(total.y > 0.2 && total.y < 0.5 && clicks == 0,"pinch and move scrolls a page without clicking (\(total.y))")
-check(s.desk[w]!.pose.p.y > -0.02 && s.desk[w]!.pose.p.y < 0.02,"scrolling does not move the window")
+check(total.y > 0.2 && clicks == 0,"two-finger glide scrolls a page without clicking (\(total.y))")
+check(s.desk[w]!.pose.p.y > -0.02 && s.desk[w]!.pose.p.y < 0.02,"two-finger scrolling never moves the window")
 
 // Move and resize.
 s = Sim(); w = s.web(); let bar = s.spot(w,s.desk[w]!.barAt), before = s.desk[w]!.pose.p
@@ -373,5 +393,52 @@ check(gazeSim.events == [.tap(0,"b")],"Look + Pinch clicks the looked-at button 
 var tucked = hand(at:V2(0,0),gap:0.9,open:true)
 tucked.samples[Joint.thumbTip] = tucked.samples[Joint.middleBase]
 check(!tucked.isOpenPalm,"tucked thumb stops relaxed hand from falsely triggering open palm")
+
+// Exact reproducer from iPhone headset screenshot: curled index (preparing to pinch) + middle/ring/pinky open must NOT trigger Open Palm!
+var bentIndex = hand(at:V2(0,0),gap:0.75,open:true)
+let mcp5 = bentIndex.samples[5]!.pos
+bentIndex.samples[6] = JointSample(pos:mcp5+V2(-0.01,0.05),conf:1)
+bentIndex.samples[7] = JointSample(pos:mcp5+V2(-0.02,0.02),conf:1)
+bentIndex.samples[8] = JointSample(pos:mcp5+V2(-0.02,0.00),conf:1)
+check((bentIndex.fingerCurl(Joint.indexBase) ?? 0) > 0.50,"bent index finger curl reads curled (> 0.50)")
+check(!bentIndex.isOpenPalm,"curled index + 3 open fingers never falsely triggers Open Palm")
+
+// Air-Tap fallback: isolated quick index flex clicks cleanly even when thumb is apart/hidden; whole-fist does not.
+var airSim = Sim(); airSim.place(); let ab = airSim.spot(0,V2(0.15,0.05)); airSim.events = []
+func airHand(at target:V2,curled:Bool) -> HandObservation {
+    var obs = hand(at:target,gap:0.95,open:false)
+    if curled {
+        let m5 = obs.samples[5]!.pos
+        obs.samples[6] = JointSample(pos:m5+V2(0,0.05),conf:1)
+        obs.samples[7] = JointSample(pos:m5+V2(0,0.02),conf:1)
+        obs.samples[8] = JointSample(pos:m5+V2(0,-0.01),conf:1)
+        obs.samples[4] = JointSample(pos:obs.samples[0]!.pos+V2(-0.18,0.18),conf:1) // wide open thumb (no pinch!)
+    } else {
+        obs.samples[4] = JointSample(pos:obs.samples[0]!.pos+V2(-0.18,0.18),conf:1)
+    }
+    return obs
+}
+airSim.run(0.20) { _ in [airHand(at:ab,curled:false)] }
+airSim.run(0.14) { _ in [airHand(at:ab,curled:true)] }
+check(airSim.events == [.tap(0,"b")],"isolated quick index Air-Tap clicks cleanly when thumb is apart")
+
+// Closing the whole fist (index + middle curling together) must NOT fire Air-Tap.
+var fistSim = Sim(); fistSim.place(); let fb = fistSim.spot(0,V2(0.15,0.05)); fistSim.events = []
+func twoUpHand(at target:V2) -> HandObservation { twoFingerHand(at:target) }
+var fistCurled = airHand(at:fb,curled:true)
+let m9 = fistCurled.samples[9]!.pos
+fistCurled.samples[10] = JointSample(pos:m9+V2(0,0.04),conf:1)
+fistCurled.samples[11] = JointSample(pos:m9+V2(0,0.01),conf:1)
+fistCurled.samples[12] = JointSample(pos:m9+V2(0,-0.02),conf:1)
+fistSim.run(0.15) { _ in [twoUpHand(at:fb)] }
+fistSim.run(0.15) { _ in [fistCurled] }
+check(fistSim.events.isEmpty,"closing middle finger along with index never triggers accidental Air-Tap")
+
+// Dock space between icons stays passthrough so YouTube behind an open Dock stays clickable.
+var ptSim = Sim(); let ptWeb = ptSim.web()
+ptSim.desk.showDock(true,head:ptSim.head); ptSim.run(0.5) { _ in [] }; ptSim.events = []
+let betweenDock = ptSim.spot(ptWeb,V2(0,-0.05))
+ptSim.pinch(betweenDock)
+check(ptSim.events.contains { if case .click(let id,_) = $0 { return id == ptWeb }; return false },"pinch aimed between Dock icons reaches background YouTube cleanly")
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

@@ -123,6 +123,8 @@ struct Win {
         if let near { return .spot(near) }
         if let view, inside(view.c,view.h,0) { return .view }
         if inside(barAt,Win.barHalf,0.022) { return .bar }
+        // Dock space between icons stays transparent to rays so background windows like YouTube remain clickable.
+        if kind == .launcher { return .nothing }
         return inside(V2(0,0),half,0.010) ? .glass : .nothing
     }
     /// 0...1 across the content, from its top left corner.
@@ -152,10 +154,11 @@ struct Desk {
     private(set) var dim:Float = 0
     var dimGoal:Float = 0
     var aimMode:AimMode = .handRay
-    var isScrolling:Bool { grab?.mode == .scrolling }
+    var isScrolling:Bool { grab?.mode == .scrolling || twoFingerGrab != nil }
 
     private var next = 1, started = -1.0, last = -1.0, calm = 0.0, look = V3(0,0,-1)
     private var grab:Grab?, resize:(hand:Int,spread:Float,size:Float)?
+    private var twoFingerGrab:(hand:Int,id:Int,lastRay:V3,lastUV:V2,reach:Float,sent:Double)?
     private var palmSince:Double?, palmAt = V3(0,0,0), palmSpent = false
     private var armed = -10.0, touching = false, touchedAt = -10.0, touched = -1
 
@@ -280,8 +283,9 @@ struct Desk {
 
         for i in hands.indices { hands[i].tick(t) }
         for i in hands.indices {
-            let h = hands[i], change = h.pendingEvent
+            let h = hands[i], change = h.pendingEvent, didAirTap = h.pendingAirTap
             hands[i].pendingEvent = .none
+            hands[i].pendingAirTap = false
             if change == .began {
                 let useGaze = aimMode == .gazePinch
                 guard useGaze || h.canPoint(t) || h.lockedAim != nil else { continue }
@@ -305,6 +309,15 @@ struct Desk {
             } else if change == .ended || change == .lost {
                 if resize?.hand == i { resize = nil }
                 else if grab?.hand == i { release(change == .ended,&events) }
+            } else if didAirTap && grab == nil {
+                // Index Air-Tap fallback clicks cleanly without needing thumb closure.
+                let useGaze = aimMode == .gazePinch
+                let ray = useGaze ? head.forward : (h.airTapAim ?? h.clickAim(at:t))
+                if let (k,p,part) = best(head.p,ray), !following || !wins[0].shown || wins[k].kind == .launcher {
+                    let w = wins[k]
+                    if case .spot(let s) = part, s < w.spots.count { events.append(.tap(w.id,w.spots[s].id)) }
+                    else if part == .view { events.append(.click(w.id,w.inView(p))) }
+                } else if !following { events.append(.air(ray)) }
             }
         }
         if var g = grab {
@@ -318,25 +331,49 @@ struct Desk {
                     } else { resize = nil }
                 } else {
                     let moved = len(ray-g.origin)
-                    // Never hijack a button/app-icon pinch into moving the dock or window.
-                    if g.mode == .waiting {
-                        if g.part == .view, moved > 0.026 {
-                            g.mode = .scrolling; events.append(.dragBegan(g.id,wins[i].inView(g.grip)))
-                        } else if g.part == .bar || g.part == .glass, moved > 0.055, wins[i].kind != .keyboard {
-                            g.mode = .moving; events.append(.grabbed(g.id))
-                        }
+                    // Pure separation: pinches on spots/views ALWAYS click (never hijacked into scrolling!).
+                    // Only grab bars/frames move windows, or very deliberate huge sweep (> 0.14) if desired.
+                    if g.mode == .waiting, g.part == .bar || g.part == .glass, moved > 0.055, wins[i].kind != .keyboard {
+                        g.mode = .moving; events.append(.grabbed(g.id))
                     }
                     if g.mode == .moving {
                         var pull:Float = 1
                         if let a = g.handReach, let b = hands[g.hand].depth, a > 0.1 { pull = pow(b/a,1.5) }
                         let spot = head.p+ray*min(3.5,max(0.40,g.reach*pull)), w = wins[i]
                         wins[i].goal = Pose.facing(head,at:spot-(w.pose.x*g.grip.x+w.pose.y*g.grip.y)*w.size)
-                    } else if g.mode == .scrolling, t-g.sent > 0.032, let h = wins[i].hit(head.p,ray) {
-                        events.append(.drag(g.id,wins[i].inView(h.p),wins[i].view.map { (h.p-g.last)/$0.h*0.5 } ?? V2(0,0)))
-                        g.last = h.p; g.sent = t
                     }
                 }
                 grab = g
+            }
+        }
+
+        // Dedicated Two-Finger Glide (Index + Middle extended, Ring + Pinky curled) for buttery scrolling.
+        if let tf = twoFingerGrab {
+            if let i = index(tf.id), hands.indices.contains(tf.hand), hands[tf.hand].twoFingerScrolling, hands[tf.hand].alive(t), grab == nil {
+                let rayNow = hands[tf.hand].scrollRay(t)
+                if t - tf.sent >= 0.016, let viewArea = wins[i].view {
+                    let w = wins[i]
+                    let dr = rayNow - tf.lastRay
+                    let scale = tf.reach / max(0.05, w.size) * 0.72
+                    let delta = V2(dot(dr, w.pose.x) / max(0.04, viewArea.h.x), dot(dr, w.pose.y) / max(0.04, viewArea.h.y)) * scale
+                    if len(delta) > 0.0025 {
+                        events.append(.drag(w.id, tf.lastUV, delta))
+                    }
+                    twoFingerGrab = (tf.hand, tf.id, rayNow, tf.lastUV, tf.reach, t)
+                }
+            } else {
+                if let w = self[tf.id] { events.append(.dragEnded(w.id, tf.lastUV)) }
+                twoFingerGrab = nil
+            }
+        } else if grab == nil, let i = hands.indices.first(where: { hands[$0].alive(t) && hands[$0].twoFingerScrolling }) {
+            let ray = aimMode == .gazePinch ? head.forward : hands[i].pointer(t)
+            let targetWin = best(head.p, ray).flatMap { wins[$0.0].view != nil ? ($0.0, wins[$0.0].inView($0.1)) : nil }
+                ?? (aimMode == .gazePinch ? wins.indices.last(where: { wins[$0].shown && wins[$0].view != nil }).map { ($0, V2(0.5, 0.5)) } : nil)
+            if let (k, uv) = targetWin {
+                let w = wins[k]
+                let reach = max(0.5, len(w.pose.p - head.p))
+                twoFingerGrab = (i, w.id, hands[i].scrollRay(t), uv, reach, t)
+                events.append(.dragBegan(w.id, uv))
             }
         }
 
@@ -385,9 +422,11 @@ struct Desk {
             }
         }
 
-        // Hold an open palm still for ~1.15 s to show or hide the apps (tighter motion guard avoids accidental triggers).
+        // Strict 4/4 Open Palm still for ~1.1 s to show/hide apps (blocked during pinch or 2-finger scroll).
         palm = 0
-        let candidate = grab == nil && !following ? hands.indices.first(where:{ hands[$0].alive(t) && hands[$0].openPalm }) : nil
+        let candidate = grab == nil && twoFingerGrab == nil && !following
+            ? hands.indices.first(where:{ hands[$0].alive(t) && hands[$0].openPalm && !hands[$0].pinch.closed && !hands[$0].twoFingerScrolling })
+            : nil
         if let i = candidate {
             let c = hands[i].center
             if palmSince == nil || len(c-palmAt) > 0.08 || palmHand != i { palmSince = t; palmAt = c; palmHand = i }

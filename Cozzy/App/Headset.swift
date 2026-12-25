@@ -35,7 +35,7 @@ import SwiftUI
     private var pcOrigin = V3(0,0,0), pcHolding = false, pcHoldAt = V2(0.5,0.5), pcHoldSent = 0.0
     // Controller & ambient status.
     private var padAim = V2(0,0), padPrev = (a:false,b:false,x:false,y:false,menu:false), padScrollAt = 0.0, padAt = -1.0
-    private var lastHoverID = -1, lastHoverSpot = -1, wasPinched = false
+    private var lastHoverID = -1, lastHoverSpot = -1, wasPinched = false, wasScrolling = false
     private var clockText = "", clockAt = -100.0
     private let clockFmt:DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm a"; return f }()
     // Smooth scroll inertia (Meta Quest / iOS feel).
@@ -212,6 +212,9 @@ import SwiftUI
         if isPinchedNow && !wasPinched { bump.impactOccurred(intensity:0.55) }
         wasPinched = isPinchedNow
         for event in desk.step(now,head:head,steady:steady,hands:&hands.slots) { react(event,now) }
+        let isScrollingNow = desk.isScrolling
+        if isScrollingNow && !wasScrolling { bump.impactOccurred(intensity:0.35) }
+        wasScrolling = isScrollingNow
         for id in anchors.keys where desk[id] == nil { unpin(id) }
         painted = painted.filter { desk[$0.key] != nil }; pictures = pictures.filter { desk[$0.key] != nil }
 
@@ -246,7 +249,9 @@ import SwiftUI
         let diag:String
         if let active = hands.slots.first(where:{ $0.alive(now) }) {
             let cm = active.pinchMeters.map { String(format:" %.1fcm",$0*100) } ?? ""
-            diag = ", \(active.engine.rawValue)\(cm) \(active.pinch.debugReason)"
+            let curlPct = Int((active.indexCurl*100).rounded())
+            let modeTag = active.twoFingerScrolling ? "2F-SCROLL" : (active.openPalm ? "OPEN-4/4" : active.pinch.debugReason)
+            diag = ", \(active.engine.rawValue)\(cm) c=\(curlPct)% \(modeTag)"
         } else {
             diag = ", \(eyes.lastEngine)"
         }
@@ -505,16 +510,17 @@ import SwiftUI
         let active = hands.slots.first { $0.alive(now) }
         let style = desk.aimMode == .gazePinch ? "Look + Pinch" : "Hand Ray"
         var next:String
-        if desk.isScrolling {
-            next = "Scrolling · Release when done"
+        if desk.isScrolling || active?.gestureState == .twoFingerScroll {
+            next = "2-Finger Scroll · Move hand up or down"
         } else if let active {
             let tag = active.engine == .mediapipe ? "3D" : "2D"
             let cm = active.pinchMeters.map { String(format:" %.1fcm",$0*100) } ?? ""
             switch active.gestureState {
-            case .pinched: next = "Pinched (\(tag)\(cm)) · Release to open or move to scroll"
+            case .pinched: next = "Pinched (\(tag)\(cm)) · Release to click or drag bar"
             case .closing: next = "Closing pinch (\(tag)\(cm))..."
-            case .openPalm: next = "Hold palm still for apps"
-            default: next = "\(tag)\(cm) · \(active.pinch.debugReason)"
+            case .twoFingerScroll: next = "2-Finger Scroll · Move hand up or down"
+            case .openPalm: next = desk.palm > 0.05 ? "Open palm (4/4) · Apps \(Int((desk.palm*100).rounded()))%" : "Hold flat palm (4/4) for apps"
+            default: next = "\(tag)\(cm) · Pinch/Tap = Click · 2 Fingers = Scroll"
             }
         } else {
             next = desk.following ? "\(style) · Raise hand (\(eyes.lastEngine))" : "Hold hand in view (\(eyes.lastEngine))"
@@ -633,16 +639,15 @@ import SwiftUI
         for (i,h) in hands.slots.enumerated() {
             let (list,index,thumb) = h.alive(now) ? Self.bones(h,head,time,now) : ([],nil,nil)
             bones.append(list)
-            let showTips = h.canPoint(now)
+            let showTips = h.canPoint(now) || h.pinch.closed || h.twoFingerScrolling
             let away = V2(9,9), a = showTips ? (index ?? away) : away, b = showTips ? (thumb ?? away) : away
-            let charge = h.pinch.closed ? Float(1.0) : h.pinch.progress
+            // Negative charge signals Two-Finger Scroll cyan feedback in Shaders.metal without altering Uniforms layout.
+            let charge = h.twoFingerScrolling ? -max(0.35, h.scrollProgress) : (h.pinch.closed ? Float(1.0) : h.pinch.progress)
             let look = SIMD4(list.isEmpty ? 0 : h.fade(now),charge,h.palmScale,h.depth ?? 0)
             let tips = SIMD4(a.x,a.y,b.x,b.y)
             if i == 0 { u.handA = look; u.tipsA = tips } else { u.handB = look; u.tipsB = tips }
         }
-        if desk.palm > 0, let c = head.project(hands.slots[desk.palmHand].center) {
-            u.palm = SIMD4(c.x,c.y,hands.slots[desk.palmHand].palmScale*0.55,desk.palm)
-        }
+        u.palm = SIMD4(0,0,0,0)
         return (u,bones)
     }
 

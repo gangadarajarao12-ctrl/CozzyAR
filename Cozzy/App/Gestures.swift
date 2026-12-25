@@ -111,7 +111,7 @@ enum AimMode: String, CaseIterable {
 }
 /// High-level state of one hand, exposed directly to the renderer and Hand Setup calibration screen.
 enum GestureState: String, Equatable {
-    case absent, hover, closing, pinched, openPalm
+    case absent, hover, closing, pinched, twoFingerScroll, openPalm
 }
 
 /// Joint observation carrying both flat camera-normalized direction and Vision confidence (0...1).
@@ -230,37 +230,86 @@ struct HandObservation {
         return (metric, q)
     }
 
-    /// Tolerant open-palm detector: uses 3D bone lengths when available, or 2D Vision joints otherwise.
+    /// Normalized finger bend (0 = straight, 1 = tightly curled) for index(5), middle(9), ring(13), pinky(17).
+    /// Prefers true 3D metric bone angles from MediaPipe worldLandmarks, with perspective-safe 2D fallback.
+    func fingerCurl(_ base: Int) -> Float? {
+        guard [5, 9, 13, 17].contains(base) else { return nil }
+        if let mcp = world(base), let pip = world(base + 1), let dip = world(base + 2), let tip = world(base + 3) {
+            let l1 = len(pip - mcp), l2 = len(dip - pip), l3 = len(tip - dip)
+            guard l1 > 0.005, l2 > 0.004 else { return nil }
+            let u1 = (pip - mcp) / l1, u2 = (dip - pip) / l2
+            let d12 = max(-1, min(1, dot(u1, u2)))
+            let bend1 = (1 - d12) * 0.5
+            let bend2: Float = l3 > 0.004 ? (1 - max(-1, min(1, dot(u2, (tip - dip) / l3)))) * 0.5 : bend1
+            let fold = max(0, min(1, 1 - len(tip - mcp) / max(0.015, l1 * 1.9)))
+            return min(1, max(0, max(bend1 * 0.70 + bend2 * 0.30, fold * 0.85)))
+        }
+        guard let w = pos(Joint.wrist, minConf: 0.22),
+              let mcp = pos(base, minConf: 0.22),
+              let pip = pos(base + 1, minConf: 0.22),
+              let tip = pos(base + 3, minConf: 0.22) else { return nil }
+        let dipPos = pos(base + 2, minConf: 0.20) ?? mix(pip, tip, 0.5)
+        let s = max(0.025, palmScale)
+        let v1 = pip - mcp, v2 = dipPos - pip
+        let l1 = len(v1), l2 = len(v2)
+        guard l1 > 1e-4, l2 > 1e-4 else { return nil }
+        let u1 = v1 / l1, u2 = v2 / l2
+        let angleBend = (1 - max(-1, min(1, u1.x * u2.x + u1.y * u2.y))) * 0.5
+        let wristRatio = len(tip - w) / max(1e-4, len(pip - w))
+        let radialFold = max(0, min(1, (1.20 - wristRatio) / 0.30))
+        let spanFold = max(0, min(1, (0.62 - len(tip - mcp) / s) / 0.35))
+        return min(1, max(0, max(angleBend * 0.72 + radialFold * 0.28, (radialFold + spanFold) * 0.5)))
+    }
+
+    /// True ONLY for a genuine open hand (index, middle, and ring ALL straight, pinky straight or occluded, thumb clear).
+    /// Prevents pinching/pointing poses (bent index + 3 open fingers) from triggering Open Palm or drawing palm rings.
     var isOpenPalm: Bool {
+        let idxCurl = fingerCurl(Joint.indexBase)
+        let midCurl = fingerCurl(Joint.middleBase)
+        let ringCurl = fingerCurl(Joint.ringBase)
+        let pinkyCurl = fingerCurl(Joint.littleBase)
+        guard let ic = idxCurl, let mc = midCurl, let rc = ringCurl,
+              ic < 0.34, mc < 0.34, rc < 0.34 else { return false }
+        if let pc = pinkyCurl, pc > 0.40 { return false }
+        if let pm = pinchMetric, pm.value < 0.64 { return false }
+
         if let w = world(Joint.wrist), let s3 = palmScale3D {
-            if let pm = pinchMetric, pm.value < 0.56 { return false }
             if let tTip = world(Joint.thumbTip), let mBase = world(Joint.middleBase),
                len(tTip - mBase) < s3 * 0.52 { return false }
             var extended = 0
             for base in [5, 9, 13, 17] {
                 guard let knuckle = world(base), let mid = world(base + 1), let tip = world(base + 3) else { continue }
-                if len(tip - w) > len(mid - w) * 1.14 && len(tip - knuckle) > s3 * 0.48 { extended += 1 }
+                if len(tip - w) > len(mid - w) * 1.12 && len(tip - knuckle) > s3 * 0.45 { extended += 1 }
             }
             return extended >= 3
         }
-        guard let w = pos(Joint.wrist, minConf: 0.28) else { return false }
+        guard let w = pos(Joint.wrist, minConf: 0.25) else { return false }
         let s = palmScale
         guard s > 0.025 else { return false }
-        if let pm = pinchMetric, pm.value < 0.56 { return false }
-        // Require thumb clearly spread from the palm so relaxed hanging hands never trigger Dock.
-        if let tTip = pos(Joint.thumbTip, minConf: 0.28),
-           let mBase = pos(Joint.middleBase, minConf: 0.28),
+        if let tTip = pos(Joint.thumbTip, minConf: 0.25),
+           let mBase = pos(Joint.middleBase, minConf: 0.25),
            len(tTip - mBase) < s * 0.52 { return false }
         var extended = 0
         for base in [5, 9, 13, 17] {
             guard let knuckle = pos(base, minConf: 0.25),
                   let mid = pos(base + 1, minConf: 0.25),
                   let tip = pos(base + 3, minConf: 0.25) else { continue }
-            if len(tip - w) > len(mid - w) * 1.14 && len(tip - knuckle) > s * 0.48 {
+            if len(tip - w) > len(mid - w) * 1.12 && len(tip - knuckle) > s * 0.45 {
                 extended += 1
             }
         }
         return extended >= 3
+    }
+
+    /// Dedicated two-finger scroll pose (✌️): Index + Middle straight, Pinky curled & Ring clearly bent, not pinching.
+    /// Zero overlap with Pinch Click or Open Palm.
+    var isTwoFingerScrollPose: Bool {
+        guard let ic = fingerCurl(Joint.indexBase),
+              let mc = fingerCurl(Joint.middleBase),
+              let rc = fingerCurl(Joint.ringBase),
+              let pc = fingerCurl(Joint.littleBase) else { return false }
+        if let pm = pinchMetric, pm.value < 0.46 { return false }
+        return ic < 0.34 && mc < 0.34 && pc > 0.45 && rc > 0.36 && rc > mc + 0.14
     }
 
     /// Robust anchor anchored strictly to palm/wrist joints (never fingertips).
@@ -468,13 +517,23 @@ struct TrackedHand {
     private(set) var tipDepth: Float?
     private(set) var tipTime = -10.0
     private(set) var openPalm = false
+    private(set) var twoFingerScrolling = false
+    private(set) var scrollProgress: Float = 0
+    private(set) var indexCurl: Float = 0
     private(set) var engine: HandEngineTag = .vision
     private(set) var pinchMeters: Float?
     private(set) var pinch: PinchMachine
     private(set) var lockedAim: V3?
     private var rayFilter = AdaptiveFilter(minCutoff: 0.90, beta: 10.0)
+    private var scrollFilter = AdaptiveFilter(minCutoff: 3.5, beta: 20.0)
     private var trail: [(Double, V3)] = []
+    private var curlTrail: [(t: Double, idx: Float, mid: Float, ring: Float)] = []
+    private var twoFingerSince: Double?
+    private var twoFingerLostAt: Double = -10.0
+    private var lastAirTapAt: Double = -10.0
     var pendingEvent: PinchMachine.Event = .none
+    var pendingAirTap = false
+    private(set) var airTapAim: V3?
 
     init(close: Float = 0.38, releaseGap: Float = 0.14) {
         pinch = PinchMachine(close: close, releaseGap: releaseGap)
@@ -490,6 +549,7 @@ struct TrackedHand {
     var gestureState: GestureState {
         if seen < -1 { return .absent }
         if pinch.closed { return .pinched }
+        if twoFingerScrolling { return .twoFingerScroll }
         if openPalm { return .openPalm }
         return pinch.state
     }
@@ -522,6 +582,12 @@ struct TrackedHand {
                 joints[i].add(unit(joints[i].value + delta), at: t, confidence: 0.45)
             }
         }
+        if t - seen > 0.25 {
+            curlTrail.removeAll()
+            twoFingerSince = nil
+            twoFingerScrolling = false
+            scrollProgress = 0
+        }
         seen = t
         let s = obs.palmScale
         if s > 0.025 { palmScale += (s - palmScale) * 0.30 }
@@ -530,6 +596,29 @@ struct TrackedHand {
         engine = obs.engine
         pinchMeters = obs.pinchMeters
         openPalm = obs.isOpenPalm
+
+        // Update Two-Finger Scroll pose (✌️ Index + Middle up, Ring + Pinky curled).
+        let isScrollPose = !pinch.closed && !openPalm && obs.isTwoFingerScrollPose
+        if isScrollPose {
+            twoFingerLostAt = t
+            if twoFingerSince == nil { twoFingerSince = t }
+            let held = Float(t - twoFingerSince!)
+            scrollProgress = min(1, held / 0.10)
+            if held >= 0.08 { twoFingerScrolling = true }
+        } else if twoFingerScrolling && t - twoFingerLostAt < 0.14 && !pinch.closed && !openPalm {
+            scrollProgress = 1
+        } else {
+            twoFingerSince = nil
+            twoFingerScrolling = false
+            scrollProgress = 0
+        }
+        if t - ok[Joint.indexBase] < 0.22 && t - ok[Joint.middleBase] < 0.22 {
+            let knMid = unit((joints[Joint.indexBase].at(t) + joints[Joint.middleBase].at(t)) * 0.5)
+            let tipMid = (t - ok[Joint.indexTip] < 0.22 && t - ok[Joint.middleBase + 3] < 0.22)
+                ? unit((joints[Joint.indexTip].at(t) + joints[Joint.middleBase + 3].at(t)) * 0.5)
+                : knMid
+            scrollFilter.add(unit(mix(knMid, tipMid, 0.35)), at: t, confidence: 0.9)
+        }
 
         let wasLocking = pinch.isLockingAim
         pendingEvent = pinch.step(obs.pinchMetric, at: t)
@@ -550,11 +639,41 @@ struct TrackedHand {
         } else if !pinch.isLockingAim {
             lockedAim = nil
         }
+
+        // Air-Tap fallback: quick isolated downward index-finger flex when not pinching, scrolling, or holding Open Palm.
+        if let ic = obs.fingerCurl(Joint.indexBase) {
+            indexCurl = ic
+            let mc = obs.fingerCurl(Joint.middleBase) ?? 0.5
+            let rc = obs.fingerCurl(Joint.ringBase) ?? 0.5
+            curlTrail.append((t, ic, mc, rc))
+            curlTrail.removeAll { t - $0.t > 0.32 }
+            let pinchNotClosing = !pinch.closed && pinch.progress < 0.45 && pendingEvent == .none
+            if pinchNotClosing && !twoFingerScrolling && !isScrollPose && !openPalm && t - lastAirTapAt >= 0.42 {
+                let goodConf = obs.engine == .mediapipe || (confs[Joint.indexBase] >= 0.40 && confs[Joint.indexTip] >= 0.40)
+                if goodConf,
+                   let openPt = curlTrail.filter({ $0.idx < 0.34 && t - $0.t <= 0.28 }).min(by: { $0.idx < $1.idx }),
+                   ic >= 0.56, ic - openPt.idx >= 0.26,
+                   abs(mc - openPt.mid) < 0.18, abs(rc - openPt.ring) < 0.18 {
+                    pendingAirTap = true
+                    lastAirTapAt = t
+                    airTapAim = trail.last(where: { $0.0 <= openPt.t })?.1 ?? pointer(t)
+                    curlTrail.removeAll()
+                }
+            }
+        }
     }
 
     mutating func tick(_ t: Double) {
         if pendingEvent == .none { pendingEvent = pinch.expire(at: t) }
+        if twoFingerScrolling && (!alive(t) || t - twoFingerLostAt > 0.16) {
+            twoFingerScrolling = false; twoFingerSince = nil; scrollProgress = 0
+        }
         if !pinch.isLockingAim { lockedAim = nil }
+    }
+
+    func scrollRay(_ t: Double) -> V3 {
+        if scrollFilter.time >= 0, t - scrollFilter.time < 0.30 { return unit(scrollFilter.at(t)) }
+        return pointer(t)
     }
 
     /// Stabilized pointing direction from the index fingertip alone so opening the thumb
