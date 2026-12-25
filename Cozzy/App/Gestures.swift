@@ -273,6 +273,7 @@ struct PinchMachine {
     private(set) var debugReason = "No hand"
     private var hits = 0
     private var rawCloseHits = 0
+    private var rawOpenHits = 0
     private var lastValid = -10.0
     private var lastSeen = -10.0
     // Adaptive calibration bounds learned lightly from confident open hands.
@@ -298,6 +299,7 @@ struct PinchMachine {
             } else {
                 hits = 0
                 rawCloseHits = 0
+                rawOpenHits = 0
                 debugReason = "Tip missing"
             }
             return expire(at: t)
@@ -313,6 +315,7 @@ struct PinchMachine {
             } else {
                 hits = 0
                 rawCloseHits = 0
+                rawOpenHits = 0
                 debugReason = String(format: "Low conf %.2f", m.quality)
             }
             return expire(at: t)
@@ -321,10 +324,11 @@ struct PinchMachine {
         if t - lastValid > 0.20 {
             hits = 0
             rawCloseHits = 0
+            rawOpenHits = 0
             smoothed = m.value
         } else {
-            // Asymmetric smoothing: snappy when closing (catches quick 150ms taps), steadier when opening.
-            let w: Float = m.value < smoothed ? 0.84 : 0.52
+            // Asymmetric smoothing: very snappy when closing (0.84) and crisp when opening (0.72).
+            let w: Float = m.value < smoothed ? 0.84 : 0.72
             smoothed = smoothed + (m.value - smoothed) * w
         }
         lastValid = t
@@ -340,11 +344,12 @@ struct PinchMachine {
 
         if closed {
             rawCloseHits = 0
-            if smoothed > openThreshold {
+            rawOpenHits = m.value > openThreshold ? rawOpenHits + 1 : 0
+            if smoothed > openThreshold || rawOpenHits >= 2 {
                 hits += 1
-                // Clean wide opening releases on 1 frame; gentle opening confirms on 2 frames.
-                if hits >= 2 || smoothed > openThreshold + 0.14 {
-                    closed = false; hits = 0; state = .hover; progress = 0
+                // Clean wide opening releases on 1 frame; gentle opening confirms on 2 consecutive frames.
+                if hits >= 2 || rawOpenHits >= 2 || smoothed > openThreshold + 0.14 {
+                    closed = false; hits = 0; rawOpenHits = 0; state = .hover; progress = 0
                     debugReason = "Released"
                     return .ended
                 }
@@ -355,6 +360,7 @@ struct PinchMachine {
             debugReason = String(format: "PINCHED (%.2f)", smoothed)
             return .none
         } else {
+            rawOpenHits = 0
             rawCloseHits = m.value <= closeThreshold ? rawCloseHits + 1 : 0
             if smoothed <= closeThreshold || rawCloseHits >= 2 {
                 hits += 1
@@ -377,11 +383,11 @@ struct PinchMachine {
     }
 
     mutating func expire(at t: Double) -> Event {
-        if t - lastValid > 0.22 { hits = 0; rawCloseHits = 0 }
+        if t - lastValid > 0.22 { hits = 0; rawCloseHits = 0; rawOpenHits = 0 }
         // Hold briefly through real-world self-occlusion (0.42s), then safely drop without clicking.
         guard t - lastSeen > 0.42 else { return .none }
         let wasClosed = closed
-        closed = false; hits = 0; rawCloseHits = 0; progress = 0; state = .absent; debugReason = "No hand"
+        closed = false; hits = 0; rawCloseHits = 0; rawOpenHits = 0; progress = 0; state = .absent; debugReason = "No hand"
         return wasClosed ? .lost : .none
     }
 
