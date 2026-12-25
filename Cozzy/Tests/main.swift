@@ -224,12 +224,14 @@ check(sideYaw <= 0.65,"second window opens comfortably inside the lens field of 
 var slowTip = Sim(); slowTip.place(); slowTip.desk.change(0) { $0.goal = Pose.facing(Pose(),at:V3(0,0,-0.45)) }; slowTip.run(1) { _ in [] }; slowTip.events = []
 let sn = slowTip.spot(0,V2(0.15,0.05)); let sw = -(slowTip.desk[0]!.pose.p+slowTip.desk[0]!.pose.x*0.15).z
 slowTip.t += 1.0/60
-slowTip.hands.add([hand(at:sn,gap:0.9,tipDepth:sw-0.10)],head:slowTip.head,at:slowTip.t-0.17)
-let slowEv1 = slowTip.desk.step(slowTip.t,head:slowTip.head,steady:true,hands:&slowTip.hands.slots)
+let st1 = slowTip.t, sh1 = slowTip.head
+slowTip.hands.add([hand(at:sn,gap:0.9,tipDepth:sw-0.10)],head:sh1,at:st1-0.17)
+let slowEv1 = slowTip.desk.step(st1,head:sh1,steady:true,hands:&slowTip.hands.slots)
 slowTip.events += slowEv1
 slowTip.t += 1.0/60
-slowTip.hands.add([hand(at:sn,gap:0.9,tipDepth:sw+0.02)],head:slowTip.head,at:slowTip.t-0.17)
-let slowEv2 = slowTip.desk.step(slowTip.t,head:slowTip.head,steady:true,hands:&slowTip.hands.slots)
+let st2 = slowTip.t, sh2 = slowTip.head
+slowTip.hands.add([hand(at:sn,gap:0.9,tipDepth:sw+0.02)],head:sh2,at:st2-0.17)
+let slowEv2 = slowTip.desk.step(st2,head:sh2,steady:true,hands:&slowTip.hands.slots)
 slowTip.events += slowEv2
 check(slowTip.events == [.tap(0,"b")],"fingertip touch handles 170 ms camera/Vision latency")
 
