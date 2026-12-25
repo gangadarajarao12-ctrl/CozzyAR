@@ -32,7 +32,7 @@ lists = []
 for scope in ("project", "target"):
     items = []
     for mode in ("Debug", "Release"):
-        o = "SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; CLANG_ENABLE_MODULES = YES; MTL_FAST_MATH = YES;"
+        o = "SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; CLANG_ENABLE_MODULES = YES; MTL_FAST_MATH = NO;"
         if scope == "target":
             o += (" PRODUCT_BUNDLE_IDENTIFIER = app.cozzyar.personal; PRODUCT_NAME = CozzyAR; INFOPLIST_FILE = Info.plist;"
                   " TARGETED_DEVICE_FAMILY = 1; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; SUPPORTS_MACCATALYST = NO; CODE_SIGN_STYLE = Automatic;")
