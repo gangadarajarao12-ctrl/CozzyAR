@@ -267,4 +267,22 @@ var mem = Memory(); let pair = mem.cards.indices.filter { mem.cards[$0] == mem.c
 mem.flip(0,0); mem.flip(other,0); check(mem.open.count == 2 && mem.done.isEmpty,"wrong pair stays visible briefly")
 mem.step(2); check(mem.open.isEmpty,"wrong pair turns back"); mem.flip(pair[0],3); mem.flip(pair[1],3); check(mem.done.count == 2,"matching pair stays open")
 
+// 8. Room compute encoder guard prevents un-ended compute encoders before render encoding (--grid and boot frames).
+final class FakeEncoderBuffer {
+    var computeActive = false, openedCompute = 0, closedCompute = 0, rendered = 0, assertionFailed = false
+    func openCompute() -> FakeEncoderBuffer? { computeActive = true; openedCompute += 1; return self }
+    func closeCompute() { computeActive = false; closedCompute += 1 }
+    func openRender() { if computeActive { assertionFailed = true } else { rendered += 1 } }
+}
+let gridBuf = FakeEncoderBuffer()
+encodeRoomPlanes(nil as Int?,nil as Int?,open:{ gridBuf.openCompute() },encode:{ _,_,_ in },finish:{ $0.closeCompute() })
+gridBuf.openRender()
+check(!gridBuf.assertionFailed && gridBuf.openedCompute == 0 && gridBuf.rendered == 1,"grid/boot frames skip compute cleanly without leaving an un-ended encoder")
+
+let liveBuf = FakeEncoderBuffer()
+var encodedLive = false
+encodeRoomPlanes(1 as Int?,2 as Int?,open:{ liveBuf.openCompute() },encode:{ b,l,ch in encodedLive = (l == 1 && ch == 2 && b.computeActive) },finish:{ $0.closeCompute() })
+liveBuf.openRender()
+check(encodedLive && !liveBuf.assertionFailed && liveBuf.openedCompute == 1 && liveBuf.closedCompute == 1 && liveBuf.rendered == 1,"live/demo room frames balance compute open/encode/end cleanly before render")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

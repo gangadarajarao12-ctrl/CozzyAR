@@ -122,13 +122,13 @@ private final class KeptTextures: @unchecked Sendable {
         guard let drawable = view.currentDrawable, let pass = view.currentRenderPassDescriptor,
               let command = queue.makeCommandBuffer() else { return false }
 
-        if let e = command.makeComputeCommandEncoder(), let y, let c {
+        encodeRoomPlanes(y, c, open:{ command.makeComputeCommandEncoder() }, encode:{ e, yTex, cTex in
             func run(_ state:MTLComputePipelineState,_ t:MTLTexture) {
                 e.setComputePipelineState(state)
                 e.dispatchThreadgroups(MTLSize(width:t.width/8,height:t.height/8,depth:1),
                                        threadsPerThreadgroup:MTLSize(width:8,height:8,depth:1))
             }
-            e.setTexture(y,index:0); e.setTexture(c,index:1); e.setTexture(small[0],index:2)
+            e.setTexture(yTex,index:0); e.setTexture(cTex,index:1); e.setTexture(small[0],index:2)
             run(shrink,small[0])
             for i in 0..<4 {
                 var way:SIMD2<Float> = i%2 == 0 ? SIMD2(1,0) : SIMD2(0,1)
@@ -136,8 +136,7 @@ private final class KeptTextures: @unchecked Sendable {
                 e.setBytes(&way,length:MemoryLayout<SIMD2<Float>>.stride,index:0)
                 run(soften,small[1-i%2])
             }
-            e.endEncoding()
-        }
+        }, finish:{ $0.endEncoding() })
         guard let e = command.makeRenderCommandEncoder(descriptor:pass) else { command.commit(); return false }
         e.setRenderPipelineState(draw)
         u.mood.z = Float(sheets.count); u.mood.w = Float(orbs.count)

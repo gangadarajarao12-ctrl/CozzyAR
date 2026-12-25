@@ -392,3 +392,16 @@ func destination(_ typed:String,youtube:Bool) -> URL? {
     c.queryItems = [URLQueryItem(name:youtube ? "search_query" : "q",value:t)]
     return c.url
 }
+
+/// Opens the room compute encoder only when both camera/still planes exist so an un-ended encoder cannot crash the render pass.
+func encodeRoomPlanes<Luma, Chroma, Encoder>(
+    _ luma:Luma?,
+    _ chroma:Chroma?,
+    open:() -> Encoder?,
+    encode:(Encoder, Luma, Chroma) -> Void,
+    finish:(Encoder) -> Void
+) {
+    guard let luma, let chroma, let encoder = open() else { return }
+    encode(encoder, luma, chroma)
+    finish(encoder)
+}
