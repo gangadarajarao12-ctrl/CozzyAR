@@ -45,10 +45,11 @@ def audio_frame(raw, rate, channels):
     return (b"CA04" if rate == 48000 else b"CA44") + raw
 
 
-def share_sound(ws, ended):
+def share_sound(ws, ended, send_fn=None):
     # Only WASAPI loopback of the default output is eligible. Never fall back to a microphone.
     import pyaudiowpatch as pa
     packets = queue.Queue(maxsize=4)
+    send = send_fn or ws.send
     try:
         with pa.PyAudio() as api:
             device = api.get_default_wasapi_loopback()
@@ -71,7 +72,7 @@ def share_sound(ws, ended):
                         raw = packets.get(timeout=0.25)
                     except queue.Empty:
                         continue
-                    ws.send(audio_frame(raw,rate,channels))
+                    send(audio_frame(raw,rate,channels))
     except ConnectionClosed:
         return
     except Exception as exc:
@@ -82,7 +83,7 @@ def selected(monitors,number):
     if not 1<=number<len(monitors): raise ValueError("Display unavailable")
     return monitors[number]
 
-def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1, ipd=63, expected=None):
+def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1, ipd=63, expected=None, relay_pad=True):
     busy = threading.Lock()
     def stream(ws):
         try:
@@ -94,9 +95,13 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
                 ws.close(1008,"Already paired")
                 return
             ended = threading.Event()
-            thread = inputs = None
+            send_lock = threading.Lock()
+            def safe_send(payload):
+                with send_lock:
+                    ws.send(payload)
+            thread = inputs = pad_thread = None
             try:
-                if mode in ("CONTROL","VR"): ws.send(mode+"5")
+                if mode in ("CONTROL","VR"): safe_send(mode+"5")
                 if mock is not None:
                     from controls import Controls
                     ctl=Controls(mock)
@@ -105,12 +110,16 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
                     finally: ctl.release()
                     return
                 if test:
-                    ws.send(audio_frame(struct.pack("<hh",-1234,1234)*960,48000,2))
-                    ws.send(jpg(Image.new("RGB",(1920,1080),"navy")))
+                    safe_send(audio_frame(struct.pack("<hh",-1234,1234)*960,48000,2))
+                    safe_send(jpg(Image.new("RGB",(1920,1080),"navy")))
                     return
                 if sound:
-                    thread = threading.Thread(target=share_sound,args=(ws,ended),daemon=True)
+                    thread = threading.Thread(target=share_sound,args=(ws,ended,safe_send),daemon=True)
                     thread.start()
+                if relay_pad and mode == "CONTROL":
+                    import ds4
+                    pad_thread = threading.Thread(target=ds4.pump_ds4,args=(ws,ended,stop,safe_send),daemon=True)
+                    pad_thread.start()
                 if mode=="VR":
                     import stereo
                     stereo.run_vr(ws,ended,stop,jpg,ipd)
@@ -129,7 +138,7 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
                     while not stop.is_set() and not ended.is_set():
                         frame = screen.grab(target)
                         image = Image.frombytes("RGB",frame.size,frame.bgra,"raw","BGRX")
-                        ws.send(jpg(image))
+                        safe_send(jpg(image))
                         # Short Event.wait calls can round up to a full Windows timer tick.
                         # Sleep to the next frame, without sending a burst after stalls.
                         now = time.monotonic()
@@ -139,6 +148,7 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
                 ended.set()
                 if thread: thread.join(1)
                 if inputs: inputs.join(1)
+                if pad_thread: pad_thread.join(1)
                 if not test: stop.set()
                 busy.release()
         except (TimeoutError,ConnectionClosed):
@@ -176,8 +186,9 @@ def selftest():
         except ValueError: continue
         raise AssertionError("Unexpected monitor")
     print("PASS selected desktop display and rejected invalid indices")
-    import controls,stereo
+    import controls, ds4, stereo
     controls.test()
+    ds4.test()
     stereo.test()
     events=[]
     class Stub:
@@ -256,6 +267,7 @@ def main():
     parser.add_argument("--monitor",type=int,default=1)
     parser.add_argument("--game-ipd",type=int,choices=range(55,76),default=63)
     parser.add_argument("--easy",action="store_true",help="One question, then a code for the headset to read")
+    parser.add_argument("--no-pad",action="store_true",help="Disable relaying a PC USB DualShock 4 controller")
     args = parser.parse_args()
     if args.self_test:
         return selftest()
@@ -286,7 +298,7 @@ def main():
     token = secrets.token_urlsafe(24)
     tls,pin,_ = context(str(ip))
     stop = threading.Event()
-    with serve(receiver(token,stop,sound=sound,mode=mode,monitor=args.monitor,ipd=args.game_ipd,expected=expected),str(ip),8765,ssl=tls,max_size=256,compression=None,close_timeout=2,
+    with serve(receiver(token,stop,sound=sound,mode=mode,monitor=args.monitor,ipd=args.game_ipd,expected=expected,relay_pad=not args.no_pad),str(ip),8765,ssl=tls,max_size=256,compression=None,close_timeout=2,
                open_timeout=6,origins=[None]) as server:
         if args.easy:
             print("Look at the code window with the headset. Keep this window open; press Ctrl+C here to stop.")

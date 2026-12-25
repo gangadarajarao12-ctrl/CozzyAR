@@ -1,4 +1,5 @@
 import AVFoundation
+import GameController
 import SwiftUI
 import WebKit
 
@@ -31,10 +32,10 @@ struct Home: View {
     let open:(Headset.Mode)->Void
     @State private var blocked = false
     @State private var signing = false
-    @State private var handSetup = false
-    @State private var aimMode:AimMode = HandConfig.aimMode()
-    @State private var trackerMode:TrackerMode = HandConfig.trackerMode()
+    @State private var padConnected = PadHost.shared.connected
+    @State private var padName = PadHost.shared.controllerName
     @State private var report = Report.shared.last
+
     private var version:String {
         let i = Bundle.main.infoDictionary
         return "Version \(i?["CFBundleShortVersionString"] ?? "") · build \(i?["CFBundleVersion"] ?? "")"
@@ -44,64 +45,87 @@ struct Home: View {
         let fmt: (Float) -> String = { $0 == 0 ? "0" : String(format:"%+.0f",$0) }
         return "Lenses \(Int(v.separation.rounded())) mm · L(\(fmt(v.leftX)),\(fmt(v.leftY))) R(\(fmt(v.rightX)),\(fmt(v.rightY)))"
     }
+
     var body: some View {
-        HStack(spacing:44) {
-            VStack(alignment:.leading,spacing:10) {
-                Text("Cozzy AR").font(.system(size:46,weight:.bold))
-                Text("Your real room, with windows you control by hand.").font(.title3).foregroundStyle(.secondary)
-                Text(version).font(.footnote).foregroundStyle(.tertiary)
-                Text(lensSummary).font(.caption).foregroundStyle(.secondary)
-                Picker("Aim mode",selection:$aimMode) {
-                    Text("Look + Pinch").tag(AimMode.gazePinch)
-                    Text("Hand Ray").tag(AimMode.handRay)
-                }
-                .pickerStyle(.segmented)
-                .frame(width:240)
-                .onChange(of:aimMode) { _,m in HandConfig.saveAimMode(m) }
-                .padding(.top,4)
-                Picker("Tracker",selection:$trackerMode) {
-                    ForEach(TrackerMode.allCases,id:\.self) { m in
-                        Text(m.label).tag(m)
+        ZStack {
+            LinearGradient(colors:[Color(red:0.05,green:0.07,blue:0.12),Color.black],startPoint:.topLeading,endPoint:.bottomTrailing)
+                .ignoresSafeArea()
+            HStack(spacing:36) {
+                VStack(alignment:.leading,spacing:12) {
+                    Text("Cozzy AR").font(.system(size:44,weight:.bold,design:.rounded))
+                    Text("Your real room with floating spatial windows controlled by DualShock 4.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    HStack(spacing:8) {
+                        Circle().fill(padConnected ? Color.green : Color.orange).frame(width:9,height:9)
+                        Text(padConnected ? "\(padName) connected · Press ✕ or Start" : "Pair DualShock 4 (Share + PS -> Bluetooth) or PC relay")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(padConnected ? .primary : .secondary)
+                    }
+                    .padding(.horizontal,12).padding(.vertical,7)
+                    .background(.ultraThinMaterial,in:Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.14),lineWidth:1))
+
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(version).font(.footnote).foregroundStyle(.tertiary)
+                        Text(lensSummary).font(.caption).foregroundStyle(.secondary)
+                    }.padding(.top,2)
+
+                    Button { begin() } label: {
+                        Text(padConnected ? "Start  (or press ✕)" : "Start")
+                            .font(.headline.weight(.semibold)).frame(width:220,height:50)
+                    }
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).padding(.top,6)
+
+                    if blocked {
+                        Button("Camera is off for Cozzy AR. Open Settings") {
+                            if let url = URL(string:UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                        }.font(.caption)
                     }
                 }
-                .pickerStyle(.segmented)
-                .frame(width:240)
-                .onChange(of:trackerMode) { _,m in HandConfig.saveTrackerMode(m) }
-                Button { begin() } label: {
-                    Text("Start").font(.title2.weight(.semibold)).frame(width:200,height:58)
+                .frame(maxWidth:360,alignment:.leading)
+
+                VStack(alignment:.leading,spacing:11) {
+                    step("hand.draw.fill","Touchpad glide or Left Stick aims smoothly anywhere.")
+                    step("checkmark.circle.fill","✕, Touchpad click, or R2 selects; hold grab bar to move windows.")
+                    step("arrow.up.and.down","2-Finger Touchpad or R-Stick scrolls at cursor, or sets window depth.")
+                    step("plus.magnifyingglass","L1 / R1 resizes windows · D-pad hops buttons or quick-scrolls.")
+                    step("gamecontroller.fill","○ Back · □ Play/Pause · △ Recenter · L2 Precision / PC Right-Click.")
+                    step("ellipsis.circle.fill","Options toggles Dock · Share dims room · Hold either to Exit.")
+
+                    HStack(spacing:16) {
+                        Button("Sign in to websites") { signing = true }
+                        Button("Check lenses") { open(.grid) }
+                        if let report { ShareLink("Report",item:report) }
+                    }.font(.callout).padding(.top,6)
                 }
-                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).padding(.top,14)
-                if blocked {
-                    Button("Camera is off for Cozzy AR. Open Settings") {
-                        if let url = URL(string:UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                    }.font(.callout)
-                }
+                .padding(20)
+                .background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:24,style:.continuous))
+                .overlay(RoundedRectangle(cornerRadius:24,style:.continuous).stroke(Color.white.opacity(0.14),lineWidth:1))
+                .frame(maxWidth:460,alignment:.leading)
             }
-            VStack(alignment:.leading,spacing:16) {
-                step("hand.point.up.left.fill","Point at something. It glows.")
-                step("hand.tap.fill","Pinch, then open, to click. Pinch and move to scroll.")
-                step("arrow.up.and.down.and.arrow.left.and.right","Pinch the bar to move a window. Use two hands to resize it.")
-                step("hand.raised.fill","Hold an open palm still to show or hide your apps.")
-                step("gamecontroller.fill","DualShock 4 works too: stick aim, Cross click, Triangle recenter.")
-                HStack(spacing:16) {
-                    Button("Calibrate hands") { openHands() }
-                    Button("Sign in to websites") { signing = true }
-                    Button("Check lenses") { open(.grid) }
-                    if let report { ShareLink("Report",item:report) }
-                }.font(.callout).padding(.top,6)
-            }.frame(maxWidth:420,alignment:.leading)
+            .padding(.horizontal,24).padding(.vertical,16)
         }
-        .padding(24)
         .sheet(isPresented:$signing) { SignIn() }
-        .fullScreenCover(isPresented:$handSetup,onDismiss:{ aimMode = HandConfig.aimMode(); trackerMode = HandConfig.trackerMode() }) { HandSetupView() }
-    }
-    private func openHands() {
-        Task { @MainActor in
-            if await AVCaptureDevice.requestAccess(for:.video) { handSetup = true } else { blocked = true }
+        .onAppear { syncPad() }
+        .onReceive(NotificationCenter.default.publisher(for:.GCControllerDidConnect)) { _ in syncPad() }
+        .onReceive(NotificationCenter.default.publisher(for:.GCControllerDidDisconnect)) { _ in syncPad() }
+        .task {
+            while !Task.isCancelled {
+                syncPad()
+                if !signing && !blocked && PadHost.shared.pollHomeStart() { begin() }
+                try? await Task.sleep(for:.milliseconds(80))
+            }
         }
+    }
+
+    private func syncPad() {
+        PadHost.shared.refresh()
+        padConnected = PadHost.shared.connected
+        padName = PadHost.shared.controllerName
+        report = Report.shared.last
     }
     private func step(_ icon:String,_ text:String) -> some View {
-        HStack(spacing:14) { Image(systemName:icon).font(.title3).frame(width:32); Text(text).font(.body) }
+        HStack(spacing:12) { Image(systemName:icon).font(.body).frame(width:24).foregroundStyle(.tint); Text(text).font(.subheadline) }
     }
     private func begin() {
         Task { @MainActor in
@@ -138,8 +162,8 @@ struct HeadsetScreen: View {
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
         .defersSystemGestures(on:.all)
-        .onAppear { headset.start() }
-        .onDisappear { hideTask?.cancel(); headset.stop() }
+        .onAppear { headset.onExit = close; headset.start() }
+        .onDisappear { hideTask?.cancel(); headset.onExit = nil; headset.stop() }
         .onChange(of:phase) { _,now in
             if now == .active { headset.resume() } else if now == .background { headset.pause() }
         }

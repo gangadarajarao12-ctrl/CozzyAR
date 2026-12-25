@@ -11,16 +11,15 @@ struct OrbData { var at = SIMD4<Float>(), tint = SIMD4<Float>() }
 struct Uniforms {
     var display = SIMD4<Float>(), centers = SIMD4<Float>(), warp = SIMD4<Float>(), cam = SIMD4<Float>(0.7,0.95,0.5,0.5)
     var flags = SIMD4<Float>(), mood = SIMD4<Float>(0,1,0,0)
-    var handA = SIMD4<Float>(), handB = SIMD4<Float>(), tipsA = SIMD4<Float>(), tipsB = SIMD4<Float>(), palm = SIMD4<Float>()
+    var reticleDir = SIMD4<Float>(0,0,-1,1.25), reticleState = SIMD4<Float>(1,0,0,0)
 }
-struct Bone { var ab:SIMD4<Float>, r:SIMD4<Float> }
 /// One window ready to draw.
 struct Sheet { var data:PanelData, label:MTLTexture?, media:MTLTexture? }
 
 /// Where the picture of the room comes from: the live camera, or a test photo.
 enum RoomPicture {
     case none
-    case camera(CVPixelBuffer,depth:CVPixelBuffer?)
+    case camera(CVPixelBuffer)
     case still(MTLTexture,MTLTexture)
 }
 
@@ -33,18 +32,17 @@ private final class KeptTextures: @unchecked Sendable {
     let device:MTLDevice
     private let queue:MTLCommandQueue
     private let draw:MTLRenderPipelineState
-    private let shrink:MTLComputePipelineState, soften:MTLComputePipelineState, shape:MTLComputePipelineState
+    private let shrink:MTLComputePipelineState, soften:MTLComputePipelineState
     private var cache:CVMetalTextureCache?
     private var held:[CVMetalTexture] = []
     private let slots = DispatchSemaphore(value:2)
-    private let small:[MTLTexture], field:MTLTexture, blank:MTLTexture, empty:MTLTexture
+    private let small:[MTLTexture], empty:MTLTexture
 
     init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
               let library = device.makeDefaultLibrary(),
               let v = library.makeFunction(name:"fullVertex"), let f = library.makeFunction(name:"headset"),
-              let a = library.makeFunction(name:"shrink"), let b = library.makeFunction(name:"soften"),
-              let c = library.makeFunction(name:"handShape") else { return nil }
+              let a = library.makeFunction(name:"shrink"), let b = library.makeFunction(name:"soften") else { return nil }
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = v; d.fragmentFunction = f
         d.colorAttachments[0].pixelFormat = .bgra8Unorm
@@ -65,13 +63,11 @@ private final class KeptTextures: @unchecked Sendable {
         guard let draw = try? device.makeRenderPipelineState(descriptor:d),
               let shrink = try? device.makeComputePipelineState(function:a),
               let soften = try? device.makeComputePipelineState(function:b),
-              let shape = try? device.makeComputePipelineState(function:c),
               let one = texture(.rgba8Unorm,160,120), let two = texture(.rgba8Unorm,160,120),
-              let field = texture(.rg16Float,384,288), let blank = zero(.r32Float,4,4,4),
               let empty = zero(.rgba8Unorm,4,4,4) else { return nil }
         self.device = device; self.queue = queue; self.draw = draw
-        self.shrink = shrink; self.soften = soften; self.shape = shape
-        small = [one,two]; self.field = field; self.blank = blank; self.empty = empty
+        self.shrink = shrink; self.soften = soften
+        small = [one,two]; self.empty = empty
         CVMetalTextureCacheCreate(nil,nil,device,nil,&cache)
     }
 
@@ -108,49 +104,37 @@ private final class KeptTextures: @unchecked Sendable {
     func wrap(_ image:CVPixelBuffer) -> MTLTexture? { wrap(image,.bgra8Unorm,0,&held) }
 
     /// Never waits. When the graphics chip is still busy this picture is skipped.
-    func render(_ view:MTKView,_ u:Uniforms,_ sheets:[Sheet],_ orbs:[OrbData],_ picture:RoomPicture,_ bones:[[Bone]],together:Bool) -> Bool {
+    func render(_ view:MTKView,_ u:Uniforms,_ sheets:[Sheet],_ orbs:[OrbData],_ picture:RoomPicture,together:Bool) -> Bool {
         guard slots.wait(timeout:.now()) == .success else { held = []; return false }
         var sent = false
         defer { if !sent { slots.signal() } }
         var u = u, keep = held
         held = []
-        var y:MTLTexture?, c:MTLTexture?, z:MTLTexture?
+        var y:MTLTexture?, c:MTLTexture?
         switch picture {
         case .none: break
         case let .still(a,b): y = a; c = b
-        case let .camera(image,depth):
+        case let .camera(image):
             y = wrap(image,.r8Unorm,0,&keep); c = wrap(image,.rg8Unorm,1,&keep)
-            if let depth { z = wrap(depth,.r32Float,0,&keep) }
         }
         u.flags.y = y != nil && c != nil ? 1 : 0
-        u.flags.z = z != nil ? 1 : 0
+        u.flags.z = 0
         guard let drawable = view.currentDrawable, let pass = view.currentRenderPassDescriptor,
               let command = queue.makeCommandBuffer() else { return false }
 
-        if let e = command.makeComputeCommandEncoder() {
+        if let e = command.makeComputeCommandEncoder(), let y, let c {
             func run(_ state:MTLComputePipelineState,_ t:MTLTexture) {
                 e.setComputePipelineState(state)
-                // Every size used here divides by eight, so whole groups always fit.
                 e.dispatchThreadgroups(MTLSize(width:t.width/8,height:t.height/8,depth:1),
                                        threadsPerThreadgroup:MTLSize(width:8,height:8,depth:1))
             }
-            if let y, let c {
-                e.setTexture(y,index:0); e.setTexture(c,index:1); e.setTexture(small[0],index:2)
-                run(shrink,small[0])
-                for i in 0..<4 {
-                    var way:SIMD2<Float> = i%2 == 0 ? SIMD2(1,0) : SIMD2(0,1)
-                    e.setTexture(small[i%2],index:0); e.setTexture(small[1-i%2],index:1)
-                    e.setBytes(&way,length:MemoryLayout<SIMD2<Float>>.stride,index:0)
-                    run(soften,small[1-i%2])
-                }
-            }
-            let all = bones.flatMap { $0 }
-            if !all.isEmpty {
-                var count = SIMD4<UInt32>(UInt32(bones[0].count),UInt32(bones.count > 1 ? bones[1].count : 0),0,0)
-                e.setBytes(all,length:MemoryLayout<Bone>.stride*all.count,index:0)
-                e.setBytes(&count,length:MemoryLayout<SIMD4<UInt32>>.stride,index:1)
-                e.setTexture(field,index:0)
-                run(shape,field)
+            e.setTexture(y,index:0); e.setTexture(c,index:1); e.setTexture(small[0],index:2)
+            run(shrink,small[0])
+            for i in 0..<4 {
+                var way:SIMD2<Float> = i%2 == 0 ? SIMD2(1,0) : SIMD2(0,1)
+                e.setTexture(small[i%2],index:0); e.setTexture(small[1-i%2],index:1)
+                e.setBytes(&way,length:MemoryLayout<SIMD2<Float>>.stride,index:0)
+                run(soften,small[1-i%2])
             }
             e.endEncoding()
         }
@@ -169,7 +153,6 @@ private final class KeptTextures: @unchecked Sendable {
             e.setFragmentTexture((i < sheets.count ? sheets[i].label : nil) ?? empty,index:6+i)
             e.setFragmentTexture((i < sheets.count ? sheets[i].media : nil) ?? empty,index:16+i)
         }
-        e.setFragmentTexture(field,index:4); e.setFragmentTexture(z ?? blank,index:5)
         e.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         e.endEncoding()
         if !together { command.present(drawable) }

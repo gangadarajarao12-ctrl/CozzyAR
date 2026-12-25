@@ -33,6 +33,8 @@ final class PCLink: NSObject, URLSessionDelegate, @unchecked Sendable {
     var aspect:Float = 16.0/9
     var last = 0.0
     private(set) var control = false, vr = false
+    private(set) var pcPad: PadInput?
+    private(set) var pcPadAt = 0.0
     func key(_ label:String) {
         guard control else { return }
         task?.send(.string("key:"+label)) { _ in }
@@ -94,12 +96,21 @@ final class PCLink: NSObject, URLSessionDelegate, @unchecked Sendable {
         ws.receive { [weak self,weak ws] result in
             DispatchQueue.main.async {
                 guard let self,let ws,self.task === ws else { return }
-                if case .success(.string(let mode)) = result, mode == "CONTROL5" || mode == "VR5" {
-                    self.control = mode == "CONTROL5"
-                    self.vr = mode == "VR5"
-                    self.last = CACurrentMediaTime()
-                    self.receive(ws)
-                    return
+                if case .success(.string(let msg)) = result {
+                    if msg == "CONTROL5" || msg == "VR5" {
+                        self.control = msg == "CONTROL5"
+                        self.vr = msg == "VR5"
+                        self.last = CACurrentMediaTime()
+                        self.receive(ws)
+                        return
+                    }
+                    if msg.hasPrefix("PAD:"), let parsed = PadInput.decode(msg) {
+                        self.pcPad = parsed
+                        self.pcPadAt = CACurrentMediaTime()
+                        self.last = self.pcPadAt
+                        self.receive(ws)
+                        return
+                    }
                 }
                 if case .success(.data(let packet)) = result, let frames = AudioPacket.frames(packet) {
                     if !self.soundError {
@@ -151,6 +162,8 @@ final class PCLink: NSObject, URLSessionDelegate, @unchecked Sendable {
         decoding = false
         control = false
         vr = false
+        pcPad = nil
+        pcPadAt = 0
     }
 }
 

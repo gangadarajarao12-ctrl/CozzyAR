@@ -101,6 +101,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         }
     }
     func back(_ id:Int) { guard let v = pages[id]?.view else { return }; if v.canGoBack { v.goBack() } else { home(id) } }
+    func canGoBack(_ id:Int) -> Bool { pages[id]?.view.canGoBack ?? false }
     func go(_ id:Int,_ typed:String) {
         guard let p = pages[id], let u = destination(typed,youtube:p.site == .youtube) else { return }
         p.view.load(URLRequest(url:u))

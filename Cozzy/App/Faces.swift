@@ -135,7 +135,7 @@ import UIKit
                 UIBezierPath(roundedRect:card,cornerRadius:20).fill()
                 b.icon("pause.circle.fill",0.068,at:b.at(screenView.c+V2(0,0.036)),0.82)
                 b.text("Paused",0.032,.semibold,0.94,y:screenView.c.y-0.028)
-                b.text("Pinch anywhere to resume",0.021,.medium,0.68,y:screenView.c.y-0.068)
+                b.text("Press ✕ or Touchpad to resume",0.021,.medium,0.68,y:screenView.c.y-0.068)
             }
         }
     }
@@ -178,7 +178,7 @@ import UIKit
     static func drawGames(playing:Bool,score:Int,left:Int,best:Int,streak:Int = 0,bestStreak:Int = 0) -> CGContext? {
         paint(gamesHalf) { b in
             b.text(playing ? "\(left)" : "Games",0.050,.bold,1,y:0.095)
-            let mid = playing ? (streak >= 2 ? "Popped \(score)  ·  \(streak)× streak!" : "Popped \(score)") : "Bubble Pop: pinch, touch, or use DualShock"
+            let mid = playing ? (streak >= 2 ? "Popped \(score)  ·  \(streak)× streak!" : "Popped \(score)") : "Bubble Pop: aim reticle & press ✕ or R2"
             let sub = best > 0 ? (bestStreak >= 2 ? "Best \(best)  ·  Best streak \(bestStreak)×" : "Best \(best)") : "You have one minute"
             b.text(mid,0.024,.medium,0.92,y:0.030)
             b.text(sub,0.021,.medium,0.72,y:-0.012)

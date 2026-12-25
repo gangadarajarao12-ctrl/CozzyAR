@@ -53,8 +53,7 @@ final class Report: @unchecked Sendable {
         if stalled { stalled = false; lines.append(String(format:"%6.1f  moving again",now-opened)) }
         guard now-from >= 3 else { lock.unlock(); return }
         let span = now-from
-        let text = String(format:"%.0f pictures/s, slowest %.0f ms, hands %.0f/s seen %d%%, scan %.0f ms, delay %.0f ms, skipped %d, ",
-                          Double(frames)/span,slowest*1000,Double(scans)/span,scans > 0 ? found*100/scans : 0,longest*1000,oldest*1000,skipped)
+        let text = String(format:"%.0f fps, slowest %.0f ms, skipped %d, ",Double(frames)/span,slowest*1000,skipped)
         from = now; frames = 0; slowest = 0; scans = 0; found = 0; longest = 0; oldest = 0; skipped = 0
         lock.unlock()
         note(text+status())
