@@ -83,19 +83,21 @@ struct Pinch {
     private(set) var closed = false
     private var count = 0, seen = -10.0
     mutating func read(_ gap:Float?,_ t:Double) -> Change {
-        guard let gap, gap.isFinite else { return expire(t) }
+        guard let gap, gap.isFinite else { count = 0; return expire(t) }
+        if t-seen > 0.15 { count = 0 }
         seen = t
         if closed {
             count = gap > max(0.5,shut+0.13) ? count+1 : 0
-            if count >= 2 || gap > 0.75 { closed = false; count = 0; return .ended }
+            if count >= 2 { closed = false; count = 0; return .ended }
         } else {
             count = gap < shut ? count+1 : 0
-            if count >= 2 || gap < shut*0.6 { closed = true; count = 0; return .began }
+            if count >= 2 { closed = true; count = 0; return .began }
         }
         return .none
     }
     /// A short gap in recognition keeps the pinch. A long one lets go without clicking.
     mutating func expire(_ t:Double) -> Change {
+        if t-seen > 0.15 { count = 0 }
         guard closed, t-seen > 0.30 else { return .none }
         closed = false; count = 0
         return .lost
@@ -118,18 +120,19 @@ struct HandTrack {
     var change = Pinch.Change.none
 
     init(shut:Float = 0.34) { pinch.shut = shut }
-    func alive(_ t:Double) -> Bool { t-seen < 0.35 }
+    func alive(_ t:Double) -> Bool { t-seen < 0.35 && t-ok[Joint.indexTip] < 0.20 }
     func fade(_ t:Double) -> Float { 1-ramp(0.15,0.35,Float(t-seen)) }
 
     static func middle(_ r:HandReading,_ head:Pose) -> V3? {
-        let pts = r.joints.compactMap { $0 }
+        // Finger poses and occlusion must not move the identity anchor.
+        let pts = [0,5,9,13,17].compactMap { r.joints[$0] }
         guard !pts.isEmpty else { return nil }
         let m = pts.reduce(V2(0,0),+)/Float(pts.count)
         return unit(head.world(V3(m.x,m.y,-1)))
     }
     var center:V3 {
         var sum = V3(0,0,0)
-        for i in 0..<21 where seen-ok[i] < 0.3 { sum += joints[i].value }
+        for i in [0,5,9,13,17] where seen-ok[i] < 0.3 { sum += joints[i].value }
         return unit(sum)
     }
 
