@@ -46,6 +46,62 @@ enum HandEngineTag: String, Equatable {
     case mediapipe = "MP3D"
 }
 
+/// Pure-Swift sticky hysteresis arbiter for dual-engine hand tracking (Fusion / 3D MP / Vision).
+/// Prevents frame-by-frame flickering and avoids running both detectors back-to-back on a 1-frame miss.
+struct TrackerArbiter: Equatable {
+    var mode: TrackerMode
+    private(set) var mpMisses = 0
+    private(set) var usingFallback = false
+    private(set) var visProbeCount = 0
+
+    init(mode: TrackerMode = .fusion) { self.mode = mode }
+
+    mutating func setMode(_ next: TrackerMode) {
+        mode = next
+        mpMisses = 0
+        usingFallback = false
+        visProbeCount = 0
+    }
+
+    /// True if this frame should run MediaPipe 3D before considering Vision.
+    var shouldTryMediaPipe: Bool {
+        switch mode {
+        case .appleVision: return false
+        case .mediapipe3D: return true
+        case .fusion: return !usingFallback || visProbeCount >= 6
+        }
+    }
+
+    /// Returns true if the caller should immediately run Vision fallback for this frame.
+    mutating func recordMediaPipe(handsFound: Bool) -> Bool {
+        visProbeCount = 0
+        guard mode == .fusion else { return false }
+        if handsFound {
+            mpMisses = 0
+            usingFallback = false
+            return false
+        }
+        mpMisses += 1
+        if mpMisses >= 4 {
+            usingFallback = true
+            return true
+        }
+        return false
+    }
+
+    /// Records that MediaPipe could not run (missing model / init failure / error).
+    mutating func recordMediaPipeUnavailable() -> Bool {
+        visProbeCount = 0
+        guard mode == .fusion else { return false }
+        usingFallback = true
+        return true
+    }
+
+    mutating func recordVisionFallbackFrame() {
+        visProbeCount += 1
+    }
+}
+
 /// Hand aiming style: Apple Vision Pro-style Look + Pinch (head gaze + casual hand pinch),
 /// or Meta Quest-style Hand Ray (aim directly with your pointing hand).
 enum AimMode: String, CaseIterable {

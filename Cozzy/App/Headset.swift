@@ -75,6 +75,7 @@ import SwiftUI
         try? AVAudioSession.sharedInstance().setActive(true)
         let info = Bundle.main.infoDictionary
         Report.shared.begin("Cozzy AR \(info?["CFBundleShortVersionString"] ?? "?") (\(info?["CFBundleVersion"] ?? "?")), iOS \(UIDevice.current.systemVersion)")
+        Report.shared.note(String(format:"config tracker=%@, aim=%@, preset=%@, close=%.2f",HandConfig.trackerMode().rawValue,HandConfig.aimMode().rawValue,HandConfig.preset().rawValue,closeThreshold))
         if renderer == nil { Report.shared.note("graphics could not start") }
         if mode == .live { runCamera(fresh:true) }
     }
@@ -175,9 +176,8 @@ import SwiftUI
         guard running, let renderer else { return }
         let now = CACurrentMediaTime()
         let heat = ProcessInfo.processInfo.thermalState.rawValue
-        // Lock cleanly to 60 fps matching ARKit's 60 fps camera so stereo WKWebView sync + MediaPipe never judder.
-        let targetFPS = (mode == .live && web.live == nil && heat == ProcessInfo.ThermalState.nominal.rawValue && (view.window?.screen ?? UIScreen.main).maximumFramesPerSecond >= 120) ? 120 : 60
-        if view.preferredFramesPerSecond != targetFPS { view.preferredFramesPerSecond = targetFPS }
+        // Always lock at 60 fps matching ARKit's 60 fps camera (real iPhone telemetry showed 44-49 ms stutter at 120 Hz vs 21 ms locked at 60 Hz).
+        if view.preferredFramesPerSecond != 60 { view.preferredFramesPerSecond = 60 }
         // The accepted grid was drawn at 0.9; live mode eases resolution smoothly when warm.
         let renderScale:CGFloat = mode == .grid ? 0.9 : (mode == .live ? (heat >= ProcessInfo.ThermalState.critical.rawValue ? 0.75 : (heat >= ProcessInfo.ThermalState.serious.rawValue ? 0.85 : 1)) : 1)
         let size = viewport((view.window?.screen ?? UIScreen.main).nativeBounds.size,scale:renderScale)

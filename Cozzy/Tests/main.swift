@@ -277,6 +277,20 @@ mpTilt.worldPoints?[17] = V3(0,0.085,0.06)
 check((mpTilt.palmScale3D ?? 0) > 0.08,"MediaPipe 3D palm scale remains stable when hand rotates sideways")
 check(TrackerMode.allCases == [.fusion,.mediapipe3D,.appleVision],"tracker mode exposes Fusion, 3D MP, and Vision")
 
+// TrackerArbiter sticky Fusion hysteresis (replaces duplicated unlocked counters in HandEye).
+var arb = TrackerArbiter(mode:.fusion)
+check(arb.shouldTryMediaPipe && !arb.recordMediaPipe(handsFound:false) && !arb.usingFallback,"1-frame MP3D miss stays on MP3D without double-running Vision")
+check(!arb.recordMediaPipe(handsFound:false) && !arb.recordMediaPipe(handsFound:false),"2-3 consecutive MP3D misses hold without flickering")
+check(arb.recordMediaPipe(handsFound:false) && arb.usingFallback && !arb.shouldTryMediaPipe,"4th consecutive MP3D miss switches cleanly to sticky Vision fallback")
+for _ in 0..<5 { arb.recordVisionFallbackFrame() }
+check(!arb.shouldTryMediaPipe,"Vision fallback stays sticky during 5 frames")
+arb.recordVisionFallbackFrame()
+check(arb.shouldTryMediaPipe,"6th Vision fallback frame probes MP3D again")
+check(!arb.recordMediaPipe(handsFound:true) && !arb.usingFallback && arb.mpMisses == 0,"MP3D finding a hand restores primary mode cleanly")
+check(arb.recordMediaPipeUnavailable() && arb.usingFallback,"unavailable MP3D falls back immediately to Vision")
+arb.setMode(.appleVision)
+check(!arb.shouldTryMediaPipe && !arb.usingFallback && arb.mpMisses == 0,"switching tracker mode resets hysteresis counters")
+
 // Mid-pinch tip occlusion, dim room, keyboard placement, cinema reach, FOV, touch latency.
 var occludedPinch = Sim(); occludedPinch.place(); let oc = occludedPinch.spot(0,V2(0.15,0.05)); occludedPinch.events = []
 occludedPinch.run(0.3) { _ in [hand(at:oc,gap:0.9)] }
