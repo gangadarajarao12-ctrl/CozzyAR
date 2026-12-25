@@ -304,6 +304,10 @@ struct TrackedHand {
     init(close: Float = 0.28, releaseGap: Float = 0.15) {
         pinch = PinchMachine(close: close, releaseGap: releaseGap)
     }
+    mutating func setThresholds(close: Float, releaseGap: Float) {
+        pinch.closeThreshold = close
+        pinch.releaseGap = releaseGap
+    }
 
     func alive(_ t: Double) -> Bool { t - seen < 0.36 }
     func canPoint(_ t: Double) -> Bool { alive(t) && t - ok[Joint.indexTip] < 0.22 && confs[Joint.indexTip] >= 0.28 }
@@ -426,8 +430,7 @@ struct HandGestureEngine {
         closeThreshold = close
         self.releaseGap = releaseGap
         for i in slots.indices {
-            slots[i].pinch.closeThreshold = close
-            slots[i].pinch.releaseGap = releaseGap
+            slots[i].setThresholds(close: close, releaseGap: releaseGap)
         }
     }
 
