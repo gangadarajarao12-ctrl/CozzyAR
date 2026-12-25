@@ -16,6 +16,10 @@ shot() {
     sleep "$wait"
     xcrun simctl io "$id" screenshot "build/$name.png"
 }
+shot grid 6 --grid
+shot offsets 6 --offsets
+python3 -m pip install --quiet --break-system-packages pillow
+python3 ../Tests/check_eyes.py build | tee build/eyes.txt
 shot home 12
 shot apps 9 --demo
 cp "$data/Library/Application Support/last-test.txt" build/report.txt || true
@@ -25,7 +29,3 @@ shot windows 16 --demo --windows
 shot keys 14 --demo --keys
 shot games 12 --demo --games
 shot cinema 14 --demo --cinema
-shot grid 6 --grid
-shot offsets 6 --offsets
-python3 -m pip install --quiet --break-system-packages pillow
-python3 ../Tests/check_eyes.py build | tee build/eyes.txt

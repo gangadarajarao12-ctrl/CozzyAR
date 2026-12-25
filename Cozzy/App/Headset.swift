@@ -124,8 +124,8 @@ import SwiftUI
     func draw(in view:MTKView) {
         guard running, let renderer else { return }
         let now = CACurrentMediaTime()
-        // The grid keeps the old 0.78 drawing size so it can be compared with v0.4 pixel for pixel.
-        let size = viewport((view.window?.screen ?? UIScreen.main).nativeBounds.size,scale:mode == .grid ? 0.78 : 1)
+        // The accepted grid was drawn at 0.9 of the native resolution.
+        let size = viewport((view.window?.screen ?? UIScreen.main).nativeBounds.size,scale:mode == .grid ? 0.9 : 1)
         if view.drawableSize != size { view.drawableSize = size }
 
         Report.shared.doing("room")
@@ -415,8 +415,10 @@ import SwiftUI
 
     private func scene(_ view:MTKView,_ now:Double) -> Uniforms {
         var u = Uniforms()
-        let size = view.drawableSize
-        u.display = lens.viewer.parameters(aspect:Float(size.width/size.height))
+        // Physical lens geometry must not change with rounded render resolution.
+        let native = (view.window?.screen ?? UIScreen.main).nativeBounds.size
+        let wide = Float(max(native.width,native.height)), short = Float(min(native.width,native.height))
+        u.display = lens.viewer.parameters(aspect:wide/max(1,short))
         u.centers = lens.viewer.centers()
         let w = lens.viewer.warp
         u.warp = SIMD4(w.x,w.y,lens.stereo ? lens.ipd/2000 : 0,1.2)
