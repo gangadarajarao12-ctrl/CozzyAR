@@ -213,11 +213,12 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
                 float2 k = p-w.cursor.xy;
                 body += 0.07*w.cursor.z*exp(-dot(k,k)*420.0);
             } else {
-                // Floating icons without a pane.
-                float glow = 0.55*w.state.x*exp(-max(bd,0.0)*75.0);
+                // Floating tray + icons without a pane; feather outer quad edge to eliminate hairline clips.
+                float edgeKeep = smoothstep(0.0,0.025,min(min(t.x,1.0-t.x),min(t.y,1.0-t.y)));
+                float glow = 0.55*w.state.x*exp(-max(bd,0.0)*75.0)*edgeKeep;
                 body = ink.rgb/max(ink.a,0.001)+fill*(0.10+0.25*w.state.y);
                 color += glow*0.45*alpha*(1.0-ink.a);
-                cover = ink.a*alpha;
+                cover = ink.a*alpha*edgeKeep;
             }
             if (w.look.y > 0.5) {
                 float2 v = p-w.view.xy;
@@ -266,9 +267,10 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
             float size = u.hand[h].z, d = field[h];
             float cover;
             if (u.flags.z > 0.5) {
-                // Real distance from LiDAR decides which pixels belong to the hand, bounded around palm depth.
+                // Real distance from LiDAR decides which pixels belong to the hand, tightly hugging the finger capsules
+                // so low-res depth cannot smear a background wall block into the thumb-index pinch gap.
                 float palmZ = u.hand[h].w;
-                float maxHandZ = palmZ > 0.12 ? min(0.95,palmZ+0.14) : 0.78;
+                float maxHandZ = palmZ > 0.12 ? min(0.95,palmZ+0.08) : 0.78;
                 float2 dims = float2(depth.get_width(),depth.get_height());
                 float2 g = c*dims-0.5, f = fract(g);
                 int2 i = int2(floor(g));
@@ -279,7 +281,7 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
                     float z = depth.read(uint2(at)).r;
                     cover += (z > 0.08 && z < maxHandZ) ? w[n] : 0.0;
                 }
-                cover = smoothstep(0.35,0.65,cover)*(1.0-smoothstep(size*0.10,size*0.32,d));
+                cover = smoothstep(0.35,0.65,cover)*(1.0-smoothstep(size*0.01,size*0.07,d));
             } else cover = 1.0-smoothstep(-0.004,0.004,d);
             float3 own = room*(1.0-0.35*u.mood.x);
             color = mix(color,own,cover*inside*on);

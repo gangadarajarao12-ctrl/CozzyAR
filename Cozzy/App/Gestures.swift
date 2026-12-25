@@ -401,7 +401,8 @@ struct PinchMachine {
 /// One continuously tracked hand with confidence-weighted smoothing, pre-pinch aim locking,
 /// and separate presence (`alive`) vs pointing (`canPoint`) checks.
 struct TrackedHand {
-    private(set) var joints = Array(repeating: AdaptiveFilter(), count: 21)
+    // Snappier visual joints so fingertip beads hug the skin; aim ray stays steadier via rayFilter.
+    private(set) var joints = Array(repeating: AdaptiveFilter(minCutoff: 2.4, beta: 22.0), count: 21)
     private(set) var ok = Array(repeating: -10.0, count: 21)
     private(set) var confs = Array(repeating: Float(0), count: 21)
     private(set) var side: HandSide = .unknown
