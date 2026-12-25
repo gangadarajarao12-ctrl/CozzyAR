@@ -240,4 +240,20 @@ slowHands.add([hand(at:sn,gap:0.9,tipDepth:sw+0.02)],head:sh2,at:st2-0.17)
 slowTip.events += slowDesk.step(st2,head:sh2,steady:true,hands:&slowHands.slots)
 check(slowTip.events == [.tap(0,"b")],"fingertip touch handles 170 ms camera/Vision latency")
 
+// Feature tests: VR pose packet, room mood cycle, Bubble Pop combo streak.
+let posePacket = Pose().vrPacket()
+check(posePacket.hasPrefix("pose:1.00000,0.00000,0.00000,0.00000,0.0000,0.0000,0.0000") && posePacket.count < 220,"identity VR pose packet matches PC/stereo.py format")
+let turned = Pose(x:V3(0,0,-1),y:V3(0,1,0),z:V3(1,0,0),p:V3(9,0,0))
+let tq = turned.quaternion
+let tNorm = tq.w*tq.w+tq.x*tq.x+tq.y*tq.y+tq.z*tq.z
+check(abs(tNorm-1) < 0.001 && turned.vrPacket().contains(",2.5000,"),"turned VR pose stays unit-length and clamps extreme translation")
+check(nextMood(0) == 0.55 && nextMood(0.55) == 0.88 && nextMood(0.88) == 0,"room mood cycles clear -> twilight -> cinema dark -> clear")
+var combo = Bubbles(); combo.start(0)
+var ct = 0.0
+while ct < 4 { ct += 1.0/60; _ = combo.step(ct,head:Pose(),tips:[]) }
+let cb0 = unit(combo.balls[0].p), cb1 = unit(combo.balls[1].p)
+_ = combo.shoot(V3(0,0,0),cb0,at:1.0)
+_ = combo.shoot(V3(0,0,0),cb1,at:2.2)
+check(combo.streak == 2 && combo.bestStreak == 2,"rapid bubble pops build a combo streak")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

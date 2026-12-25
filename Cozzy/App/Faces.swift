@@ -43,6 +43,7 @@ import UIKit
         out.append(Spot(id:"space",c:V2(-0.010,-0.122),h:V2(0.088,0.0215)))
         out.append(Spot(id:"go",c:V2(0.136,-0.122),h:V2(0.052,0.0215)))
         out.append(Spot(id:"close",c:V2(0.224,-0.122),h:V2(0.029,0.0215)))
+        out.append(Spot(id:"clear",c:V2(0.220,0.121),h:V2(0.036,0.019)))
         return out
     }()
 
@@ -83,8 +84,10 @@ import UIKit
         return ctx
     }
 
-    static func drawDock(hint:String,dimmed:Bool) -> CGContext? {
+    static func drawDock(hint:String,mood:Float,clock:String = "") -> CGContext? {
         paint(dock.half) { b in
+            let moodName = mood < 0.25 ? "Room mood" : (mood < 0.72 ? "Twilight" : "Cinema dark")
+            let moodIcon = mood < 0.25 ? "moon.stars.fill" : (mood < 0.72 ? "sparkles" : "sun.max.fill")
             for (s,a) in zip(dock.spots,apps) {
                 let r = b.box(s)
                 b.ctx.saveGState()
@@ -99,15 +102,16 @@ import UIKit
                 b.ctx.restoreGState()
                 UIColor(white:1,alpha:0.42).setStroke()
                 let edge = UIBezierPath(ovalIn:r.insetBy(dx:2,dy:2)); edge.lineWidth = 3; edge.stroke()
-                b.icon(a.id == "dim" && dimmed ? "sun.max.fill" : a.icon,0.046,at:CGPoint(x:r.midX,y:r.midY))
+                b.icon(a.id == "dim" ? moodIcon : a.icon,0.046,at:CGPoint(x:r.midX,y:r.midY))
                 b.ctx.setShadow(offset:.zero,blur:10,color:UIColor(white:0,alpha:0.9).cgColor)
-                b.text(a.id == "dim" && dimmed ? "Brighten" : a.name,0.0225,.semibold,1,in:CGRect(x:r.midX-140,y:r.maxY+12,width:280,height:44))
+                b.text(a.id == "dim" ? moodName : a.name,0.0225,.semibold,1,in:CGRect(x:r.midX-140,y:r.maxY+12,width:280,height:44))
                 b.ctx.setShadow(offset:.zero,blur:0,color:nil)
             }
-            let c = b.at(V2(0,-0.177)), wide = CGFloat(0.56)*b.scale, tall = CGFloat(0.040)*b.scale
+            let c = b.at(V2(0,-0.177)), wide = CGFloat(0.58)*b.scale, tall = CGFloat(0.040)*b.scale
             let r = CGRect(x:c.x-wide/2,y:c.y-tall/2,width:wide,height:tall)
-            UIColor(white:0.08,alpha:0.62).setFill(); UIBezierPath(roundedRect:r,cornerRadius:tall/2).fill()
-            b.text(hint,0.0215,.medium,0.95,in:r)
+            UIColor(white:0.08,alpha:0.68).setFill(); UIBezierPath(roundedRect:r,cornerRadius:tall/2).fill()
+            let line = clock.isEmpty ? hint : "\(clock)  ·  \(hint)"
+            b.text(line,0.0205,.medium,0.95,in:r.insetBy(dx:16,dy:0))
         }
     }
     static func drawWeb(_ title:String,cinema:Bool,playing:Bool,paused:Bool = false) -> CGContext? {
@@ -145,8 +149,14 @@ import UIKit
     }
     static func drawKeyboard(_ typed:String,hint:String) -> CGContext? {
         paint(keyHalf) { b in
-            b.text(typed.isEmpty ? hint : typed+"|",0.030,.medium,typed.isEmpty ? 0.6 : 1,y:0.121)
+            let at = b.at(V2(-0.032,0.121))
+            b.text(typed.isEmpty ? hint : typed+"|",0.028,.medium,typed.isEmpty ? 0.6 : 1,in:CGRect(x:24,y:at.y-30,width:CGFloat(0.42)*b.scale,height:60))
             for s in keys {
+                if s.id == "clear" {
+                    b.pill(s,typed.isEmpty ? 0.08 : 0.24,round:0.7)
+                    b.text("Clear",0.017,.semibold,typed.isEmpty ? 0.4 : 0.95,in:b.box(s))
+                    continue
+                }
                 b.pill(s,s.id == "go" ? 0.40 : 0.15,round:0.55)
                 let r = b.box(s)
                 switch s.id {
@@ -158,11 +168,13 @@ import UIKit
             }
         }
     }
-    static func drawGames(playing:Bool,score:Int,left:Int,best:Int) -> CGContext? {
+    static func drawGames(playing:Bool,score:Int,left:Int,best:Int,streak:Int = 0,bestStreak:Int = 0) -> CGContext? {
         paint(gamesHalf) { b in
             b.text(playing ? "\(left)" : "Games",0.050,.bold,1,y:0.095)
-            b.text(playing ? "Popped \(score)" : "Bubble Pop: pinch or touch the bubbles",0.026,.medium,0.92,y:0.030)
-            b.text(best > 0 ? "Best \(best)" : "You have one minute",0.022,.medium,0.72,y:-0.012)
+            let mid = playing ? (streak >= 2 ? "Popped \(score)  ·  \(streak)× streak!" : "Popped \(score)") : "Bubble Pop: pinch, touch, or use DualShock"
+            let sub = best > 0 ? (bestStreak >= 2 ? "Best \(best)  ·  Best streak \(bestStreak)×" : "Best \(best)") : "You have one minute"
+            b.text(mid,0.024,.medium,0.92,y:0.030)
+            b.text(sub,0.021,.medium,0.72,y:-0.012)
             for s in games {
                 if s.id == "close" { b.button(s,"xmark") } else {
                     b.pill(s,0.18)

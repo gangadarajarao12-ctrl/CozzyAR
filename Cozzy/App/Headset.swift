@@ -1,6 +1,7 @@
 import ARKit
 import AudioToolbox
 import AVFoundation
+import GameController
 import MetalKit
 import SwiftUI
 
@@ -31,6 +32,12 @@ import SwiftUI
     private var typed = "", typingInto:Int?, address = false
     private let pc = PCLink()
     private var pcStatus = "", pcFrame:CVPixelBuffer?, pcOn = false, pcRight = false, pcTries = 0.0
+    private var pcOrigin = V3(0,0,0), pcHolding = false, pcHoldAt = V2(0.5,0.5), pcHoldSent = 0.0
+    // Controller & ambient status.
+    private var padAim = V2(0,0), padPrev = (a:false,b:false,x:false,y:false,menu:false), padScrollAt = 0.0
+    private var lastHoverID = -1, lastHoverSpot = -1
+    private var clockText = "", clockAt = -100.0
+    private let clockFmt:DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm a"; return f }()
 
     init(mode:Mode) {
         self.mode = mode
@@ -58,6 +65,7 @@ import SwiftUI
         began = CACurrentMediaTime(); lastPicture = began; errorRetries = 0
         if !startedOnce { startedOnce = true; fresh() }
         UIApplication.shared.isIdleTimerDisabled = true
+        UIDevice.current.isBatteryMonitoringEnabled = true
         try? AVAudioSession.sharedInstance().setCategory(.playback,mode:.moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         let info = Bundle.main.infoDictionary
@@ -198,6 +206,7 @@ import SwiftUI
         }
         if bubbles.step(now,head:head,tips:tips) > 0 { pop() }
         memory.step(now)
+        stepController(now)
         streamPC(now)
 
         Report.shared.doing("text")
@@ -221,7 +230,80 @@ import SwiftUI
 
     // What happens.
     private func click() { bump.impactOccurred(); AudioServicesPlaySystemSound(1104) }
-    private func pop() { bump.impactOccurred(intensity:0.9); AudioServicesPlaySystemSound(1306) }
+    private func pop() {
+        let boost = min(1,0.75+0.08*Float(bubbles.streak))
+        bump.impactOccurred(intensity:CGFloat(boost))
+        AudioServicesPlaySystemSound(bubbles.streak >= 3 ? 1307 : 1306)
+    }
+    private func statusBar(_ now:Double) -> String {
+        if now-clockAt >= 15 {
+            clockAt = now
+            let time = clockFmt.string(from:Date())
+            let level = UIDevice.current.batteryLevel
+            clockText = level >= 0 ? "\(time)  ·  \(Int((level*100).rounded()))%" : time
+        }
+        return clockText
+    }
+    private func stepController(_ now:Double) {
+        guard let pad = GCController.controllers().first?.extendedGamepad else { return }
+        let dt = Float(1.0/60)
+        let sx = abs(pad.leftThumbstick.xAxis.value) > 0.14 ? pad.leftThumbstick.xAxis.value : 0
+        let sy = abs(pad.leftThumbstick.yAxis.value) > 0.14 ? pad.leftThumbstick.yAxis.value : 0
+        padAim.x = min(0.55,max(-0.55,padAim.x+sx*dt*0.75))
+        padAim.y = min(0.38,max(-0.38,padAim.y+sy*dt*0.75))
+        let ray = unit(head.world(V3(padAim.x,padAim.y,-1)))
+        let a = pad.buttonA.isPressed, b = pad.buttonB.isPressed, x = pad.buttonX.isPressed, y = pad.buttonY.isPressed, m = pad.buttonMenu.isPressed
+        defer { padPrev = (a,b,x,y,m) }
+        func hitWin() -> (Win,V2,Win.Part)? {
+            var found:(Win,V2,Win.Part)?, near = Float.infinity
+            for w in desk.wins where w.shown && w.alpha > 0.4 {
+                guard let h = w.hit(head.p,ray), h.t < near else { continue }
+                let part = w.part(h.p)
+                if part != .nothing { found = (w,h.p,part); near = h.t }
+            }
+            return found
+        }
+        let target = hitWin()
+        if let (w,p,part) = target {
+            desk.change(w.id) {
+                $0.cursor = p; $0.cursorOn = 1
+                if case .spot(let s) = part { $0.lit = s; $0.hover = 1 }
+            }
+        }
+        if a && !padPrev.a {
+            if bubbles.playing && bubbles.shoot(head.p,ray,at:now) { pop(); return }
+            if let (w,p,part) = target {
+                switch part {
+                case .spot(let s): click(); tap(w.id,w.spots[s].id,now)
+                case .view:
+                    click()
+                    if web.has(w.id) { if web.live == w.id { web.click(w.id,w.inView(p)) } else { web.activate(w.id) } }
+                    else if w.kind == .pc { pc.command(pcRight ? "right" : "click",at:w.inView(p)); pcRight = false }
+                default: break
+                }
+            }
+        }
+        if b && !padPrev.b {
+            click()
+            if let id = web.live { web.back(id) } else { desk.showDock(!desk.wins[0].shown,head:head); pin(Desk.dockID) }
+        }
+        if x && !padPrev.x, let id = web.live { click(); web.play(id) }
+        if y && !padPrev.y { click(); for id in desk.bringAll(head:head) { pin(id) }; padAim = V2(0,0) }
+        if m && !padPrev.menu { click(); let show = !desk.wins[0].shown; desk.showDock(show,head:head); if show { pin(Desk.dockID) } }
+        if now-padScrollAt > 0.08 {
+            if pad.dpad.up.isPressed || pad.dpad.down.isPressed {
+                let dy:Float = pad.dpad.up.isPressed ? -0.18 : 0.18
+                if let id = web.live { web.scroll(id,V2(0.5,0.5),V2(0,dy)); padScrollAt = now }
+                else if desk.apps.contains(where:{ $0.kind == .pc }) { pc.command(dy < 0 ? "up" : "down",at:V2(0.5,0.5)); padScrollAt = now }
+            }
+        }
+        if pad.leftShoulder.isPressed || pad.rightShoulder.isPressed {
+            let delta:Float = pad.rightShoulder.isPressed ? 0.018 : -0.018
+            if let id = target?.0.id ?? web.live ?? desk.apps.last?.id, id != Desk.dockID {
+                desk.change(id) { $0.sizeGoal = min(3.2,max(0.55,$0.sizeGoal+delta)) }
+            }
+        }
+    }
     private func unpin(_ id:Int) {
         guard let old = anchors.removeValue(forKey:id) else { return }
         ar.remove(anchor:old)
@@ -240,16 +322,16 @@ import SwiftUI
         case .grabbed: bump.impactOccurred(intensity:0.5)
         case .placed(let id): pin(id)
         case .palm: click(); Report.shared.note("open palm")
-        case .air(let ray): if bubbles.shoot(head.p,ray) { pop() }
+        case .air(let ray): if bubbles.shoot(head.p,ray,at:now) { pop() }
         case .click(let id,let p):
             click()
             if web.has(id) { if web.live == id { web.click(id,p) } else { web.activate(id) } }
             else if desk[id]?.kind == .pc { pc.command(pcRight ? "right" : "click",at:p); pcRight = false }
         case .dragBegan(let id,let p):
-            if web.has(id) { web.activate(id) } else if desk[id]?.kind == .pc { pc.command("hold",at:p) }
+            if web.has(id) { web.activate(id) } else if desk[id]?.kind == .pc { pcHolding = true; pcHoldAt = p; pcHoldSent = now; pc.command("hold",at:p) }
         case .drag(let id,let p,let d):
-            if web.live == id { web.scroll(id,p,d) } else if desk[id]?.kind == .pc { pc.command("move",at:p) }
-        case .dragEnded(let id,let p): if desk[id]?.kind == .pc { pc.command("release",at:p) }
+            if web.live == id { web.scroll(id,p,d) } else if desk[id]?.kind == .pc { pcHoldAt = p; pcHoldSent = now; pc.command("move",at:p) }
+        case .dragEnded(let id,let p): if desk[id]?.kind == .pc { pcHolding = false; pc.command("release",at:p) }
         }
     }
     private func tap(_ id:Int,_ spot:String,_ now:Double) {
@@ -305,7 +387,7 @@ import SwiftUI
     private func say(_ t:String,_ s:Double) { message = t; messageUntil = CACurrentMediaTime()+s }
     private func launch(_ app:String) {
         switch app {
-        case "dim": desk.dimGoal = desk.dimGoal > 0.5 ? 0 : 1; return
+        case "dim": desk.dimGoal = nextMood(desk.dimGoal); return
         case "here": for id in desk.bringAll(head:head) { pin(id) }
         case "games": single(.bubbles,Faces.gamesHalf,Faces.games)
         case "pc":
@@ -341,6 +423,7 @@ import SwiftUI
                 desk.close(board); typingInto = nil
             }
         case "erase": if toPC { pc.key("Erase") }; if !typed.isEmpty { typed.removeLast() }
+        case "clear": typed = ""
         case "space": if toPC { pc.key("Space") }; if typed.count < 140 { typed += " " }
         default: if toPC { pc.key(k) }; if typed.count < 140 { typed += k }
         }
@@ -357,14 +440,16 @@ import SwiftUI
                     guard let self else { return }
                     self.pc.stop(); self.pcOn = false; self.pcFrame = nil; self.pcStatus = why; self.findPC()
                 }
-                self.pcOn = true; self.eyes.code = nil; self.click()
+                self.pcOn = true; self.pcOrigin = self.head.p; self.eyes.code = nil; self.click()
             } catch { self.pcStatus = error.localizedDescription }
         }
     }
     private func streamPC(_ now:Double) {
         guard pcOn else { return }
-        if let f = pc.consume() { pcFrame = f; pcStatus = "My PC" }
-        if now-pc.last > 6 { pc.stop(); pcOn = false; pcFrame = nil; pcStatus = "The PC stopped answering."; findPC() }
+        if pc.vr { pc.sendPose(head,origin:pcOrigin) }
+        if pcHolding, now-pcHoldSent > 0.20 { pcHoldSent = now; pc.command("move",at:pcHoldAt) }
+        if let f = pc.consume() { pcFrame = f; pcStatus = pc.vr ? "SteamVR" : "My PC" }
+        if now-pc.last > 6 { pc.stop(); pcOn = false; pcHolding = false; pcFrame = nil; pcStatus = "The PC stopped answering."; findPC() }
     }
 
     // Drawing.
@@ -387,13 +472,17 @@ import SwiftUI
     }
     private func sheets(_ now:Double,tracking:String,steady:Bool) -> [Sheet] {
         let words = hint(now,tracking:tracking,steady:steady)
+        let clock = statusBar(now)
         let order = desk.wins.filter { $0.alpha > 0.005 }.sorted { len($0.pose.p-head.p) > len($1.pose.p-head.p) }
+        if let top = order.last, top.hover > 0.5, (top.id != lastHoverID || top.lit != lastHoverSpot) {
+            lastHoverID = top.id; lastHoverSpot = top.lit
+            bump.impactOccurred(intensity:0.32)
+        } else if order.allSatisfy({ $0.hover < 0.2 }) { lastHoverID = -1; lastHoverSpot = -1 }
         return order.suffix(10).map { w in
             var d = PanelData(), label:MTLTexture?, media:MTLTexture?, content:Float = 0
             switch w.kind {
             case .launcher:
-                let dimmed = desk.dimGoal > 0.5
-                label = paint(w.id,"\(words)|\(dimmed)") { Faces.drawDock(hint:words,dimmed:dimmed) }
+                label = paint(w.id,"\(clock)|\(words)|\(desk.dimGoal)") { Faces.drawDock(hint:words,mood:desk.dimGoal,clock:clock) }
             case .web:
                 let live = web.live == w.id, title = live ? web.title(w.id) : "Paused. Pinch to use"
                 if live { content = 1 }
@@ -404,7 +493,7 @@ import SwiftUI
                 let paused = !live && media == nil
                 label = paint(w.id,"\(title)|\(w.cinema != nil)|\(paused)") { Faces.drawWeb(title,cinema:w.cinema != nil,playing:live,paused:paused) }
             case .pc:
-                let title = pcFrame != nil ? "My PC" : "Connect your PC"
+                let title = pcFrame != nil ? (pc.vr ? "SteamVR" : "My PC") : "Connect your PC"
                 label = paint(w.id,"\(title)|\(w.cinema != nil)|\(pcRight)") { Faces.drawPc(title,cinema:w.cinema != nil,right:pcRight) }
                 if let f = pcFrame { media = renderer?.wrap(f) }
                 else {
@@ -415,13 +504,13 @@ import SwiftUI
                     }
                     media = pictures[w.id]?.texture
                 }
-                content = 2
+                content = (pc.vr && pcFrame != nil) ? 3 : 2
             case .keyboard:
                 let ask = typingInto.flatMap { desk[$0]?.kind } == .pc ? "Typing on your PC" : (address ? (typingInto.flatMap { web.site($0) } == .youtube ? "Search YouTube" : "Search or website") : "Type for this page")
                 label = paint(w.id,typed+"|"+ask) { Faces.drawKeyboard(typed,hint:ask) }
             case .bubbles:
                 let left = bubbles.left(now)
-                label = paint(w.id,"\(bubbles.playing)|\(bubbles.score)|\(left)|\(bubbles.best)") { Faces.drawGames(playing:bubbles.playing,score:bubbles.score,left:left,best:bubbles.best) }
+                label = paint(w.id,"\(bubbles.playing)|\(bubbles.score)|\(left)|\(bubbles.best)|\(bubbles.streak)|\(bubbles.bestStreak)") { Faces.drawGames(playing:bubbles.playing,score:bubbles.score,left:left,best:bubbles.best,streak:bubbles.streak,bestStreak:bubbles.bestStreak) }
             case .memory:
                 label = paint(w.id,"\(memoryCount)|\(memory.open)|\(memory.done.sorted())|\(memory.moves)") { Faces.drawMemory(memory) }
             }

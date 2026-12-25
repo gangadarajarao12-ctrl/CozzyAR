@@ -191,6 +191,44 @@ extension Pose {
         return Pose(x:x,y:cross(z,x),z:z,p:mix(a.p,b.p,k))
     }
     func toward(_ yaw:Float,_ pitch:Float) -> V3 { world(V3(sin(yaw)*cos(pitch),sin(pitch),-cos(yaw)*cos(pitch))) }
+    /// Unit quaternion (w, x, y, z) for the camera rotation, matching PC/stereo.py.
+    var quaternion:(w:Float,x:Float,y:Float,z:Float) {
+        let m00 = x.x, m01 = y.x, m02 = z.x
+        let m10 = x.y, m11 = y.y, m12 = z.y
+        let m20 = x.z, m21 = y.z, m22 = z.z
+        let trace = m00+m11+m22
+        let qw:Float, qx:Float, qy:Float, qz:Float
+        if trace > 0 {
+            let s = sqrt(trace+1)*2
+            qw = 0.25*s; qx = (m21-m12)/s; qy = (m02-m20)/s; qz = (m10-m01)/s
+        } else if m00 > m11 && m00 > m22 {
+            let s = sqrt(max(0,1+m00-m11-m22))*2
+            qw = (m21-m12)/s; qx = 0.25*s; qy = (m01+m10)/s; qz = (m02+m20)/s
+        } else if m11 > m22 {
+            let s = sqrt(max(0,1+m11-m00-m22))*2
+            qw = (m02-m20)/s; qx = (m01+m10)/s; qy = 0.25*s; qz = (m12+m21)/s
+        } else {
+            let s = sqrt(max(0,1+m22-m00-m11))*2
+            qw = (m10-m01)/s; qx = (m02+m20)/s; qy = (m12+m21)/s; qz = 0.25*s
+        }
+        let n = sqrt(qw*qw+qx*qx+qy*qy+qz*qz)
+        guard n.isFinite, n > 1e-5 else { return (1,0,0,0) }
+        return (qw/n,qx/n,qy/n,qz/n)
+    }
+    /// Packet accepted by PC/stereo.py (unit quaternion + position clamped to safe bounds).
+    func vrPacket(origin:V3 = V3(0,0,0)) -> String {
+        let q = quaternion
+        func clamp(_ v:Float) -> Float { v.isFinite ? min(2.5,max(-2.5,v)) : 0 }
+        let d = p-origin
+        return String(format:"pose:%.5f,%.5f,%.5f,%.5f,%.4f,%.4f,%.4f",q.w,q.x,q.y,q.z,clamp(d.x),clamp(d.y),clamp(d.z))
+    }
+}
+
+/// Cycles room ambiance between clear passthrough, cozy twilight and dark cinema.
+func nextMood(_ current:Float) -> Float {
+    if current < 0.25 { return 0.55 }
+    if current < 0.72 { return 0.88 }
+    return 0
 }
 
 /// A button, in metres from the middle of its window.
@@ -505,19 +543,26 @@ struct Desk {
 struct Bubbles {
     struct Ball { var p:V3, v:V3, r:Float, tint:Int, born:Double }
     private(set) var balls:[Ball] = []
-    private(set) var score = 0, best = 0, ends = -1.0
-    private var seed:UInt64 = 88172645463325252, next = 0.0, last = -1.0
+    private(set) var score = 0, best = 0, streak = 0, bestStreak = 0, ends = -1.0
+    private var seed:UInt64 = 88172645463325252, next = 0.0, last = -1.0, lastPop = -10.0
     var playing:Bool { ends > 0 }
     func left(_ t:Double) -> Int { playing ? max(0,Int((ends-t).rounded(.up))) : 0 }
     private mutating func random(_ a:Float,_ b:Float) -> Float {
         seed ^= seed<<13; seed ^= seed>>7; seed ^= seed<<17
         return a+(b-a)*Float(seed%10007)/10006
     }
-    mutating func start(_ t:Double) { score = 0; balls = []; ends = t+60; next = t; last = t }
-    mutating func stop() { best = max(best,score); balls = []; ends = -1 }
+    mutating func start(_ t:Double) { score = 0; streak = 0; lastPop = -10; balls = []; ends = t+60; next = t; last = t }
+    mutating func stop() { best = max(best,score); bestStreak = max(bestStreak,streak); streak = 0; balls = []; ends = -1 }
+    private mutating func recordPop(_ t:Double) {
+        streak = t-lastPop <= 2.0 ? streak+1 : 1
+        lastPop = t
+        bestStreak = max(bestStreak,streak)
+        score += 1
+    }
     mutating func step(_ t:Double,head:Pose,tips:[V3]) -> Int {
         guard playing else { return 0 }
         if t >= ends { stop(); return 0 }
+        if streak > 0, t-lastPop > 2.2 { streak = 0 }
         let dt = Float(min(0.1,max(0,t-last))); last = t
         if t >= next, balls.count < 8 {
             let d = head.toward(random(-0.62,0.62),random(-0.34,0.34)), r = random(0.045,0.075)
@@ -528,13 +573,14 @@ struct Bubbles {
         balls.removeAll { t-$0.born > 9 }
         let before = balls.count
         balls.removeAll { b in t-b.born > 0.25 && tips.contains { len($0-b.p) < b.r+0.025 } }
-        score += before-balls.count
-        return before-balls.count
+        let popped = before-balls.count
+        for _ in 0..<popped { recordPop(t) }
+        return popped
     }
-    mutating func shoot(_ from:V3,_ ray:V3) -> Bool {
+    mutating func shoot(_ from:V3,_ ray:V3,at t:Double = 0) -> Bool {
         let hits = balls.indices.filter { let v = balls[$0].p-from, l = len(v); return len(unit(v)-ray) < balls[$0].r/l+0.022 }
         guard let i = hits.min(by:{ len(balls[$0].p-from) < len(balls[$1].p-from) }) else { return false }
-        balls.remove(at:i); score += 1
+        balls.remove(at:i); recordPop(t)
         return true
     }
 }

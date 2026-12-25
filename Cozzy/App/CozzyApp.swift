@@ -36,12 +36,18 @@ struct Home: View {
         let i = Bundle.main.infoDictionary
         return "Version \(i?["CFBundleShortVersionString"] ?? "") · build \(i?["CFBundleVersion"] ?? "")"
     }
+    private var lensSummary:String {
+        let v = Lens.load().viewer
+        let fmt: (Float) -> String = { $0 == 0 ? "0" : String(format:"%+.0f",$0) }
+        return "Lenses \(Int(v.separation.rounded())) mm · L(\(fmt(v.leftX)),\(fmt(v.leftY))) R(\(fmt(v.rightX)),\(fmt(v.rightY)))"
+    }
     var body: some View {
         HStack(spacing:44) {
             VStack(alignment:.leading,spacing:10) {
                 Text("Cozzy AR").font(.system(size:46,weight:.bold))
                 Text("Your real room, with windows you control by hand.").font(.title3).foregroundStyle(.secondary)
                 Text(version).font(.footnote).foregroundStyle(.tertiary)
+                Text(lensSummary).font(.caption).foregroundStyle(.secondary)
                 Button { begin() } label: {
                     Text("Start").font(.title2.weight(.semibold)).frame(width:200,height:58)
                 }
@@ -57,6 +63,7 @@ struct Home: View {
                 step("hand.tap.fill","Pinch, then open, to click. Pinch and move to scroll.")
                 step("arrow.up.and.down.and.arrow.left.and.right","Pinch the bar to move a window. Use two hands to resize it.")
                 step("hand.raised.fill","Hold an open palm still to show or hide your apps.")
+                step("gamecontroller.fill","DualShock 4 works too: stick aim, Cross click, Triangle recenter.")
                 HStack(spacing:18) {
                     Button("Sign in to websites") { signing = true }
                     Button("Check lenses") { open(.grid) }

@@ -137,7 +137,10 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
         room = soft.sample(mirror,c).rgb*0.55*exp(-3.2*beyond);
         if (inside > 0.0) room = mix(room,rgb(yTex,cTex,s,c),inside);
     }
-    float3 color = room*(1.0-0.82*u.mood.x);
+    // Cozy twilight evening tint between clear passthrough (0) and cinema black (0.88).
+    float twilight = smoothstep(0.10,0.55,u.mood.x)*(1.0-smoothstep(0.65,0.95,u.mood.x));
+    float3 roomTint = mix(float3(1.0),float3(1.06,0.95,1.08),twilight);
+    float3 color = room*roomTint*(1.0-0.82*u.mood.x);
 
     float solid = 1.0;                           // 0 where the live website behind shows through
     float3 dir = float3(uv,-1.0);
@@ -221,7 +224,11 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
                 float vd = boxSDF(v,w.view.zw,0.010);
                 float in2 = 1.0-smoothstep(-aa,aa,vd);
                 float3 show = 0;
-                if (w.look.y > 1.5) show = media[i].sample(s,v/w.view.zw*float2(0.5,-0.5)+0.5).rgb;
+                if (w.look.y > 2.5) {
+                    float2 muv = v/w.view.zw*float2(0.5,-0.5)+0.5;
+                    muv.x = (eye < 0.0 ? 0.0 : 0.5) + muv.x*0.5;
+                    show = media[i].sample(s,muv).rgb;
+                } else if (w.look.y > 1.5) show = media[i].sample(s,v/w.view.zw*float2(0.5,-0.5)+0.5).rgb;
                 else hole = in2*glass;
                 body = mix(body,show,in2);
             }

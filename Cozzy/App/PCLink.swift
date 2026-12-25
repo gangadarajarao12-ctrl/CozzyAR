@@ -41,6 +41,10 @@ final class PCLink: NSObject, URLSessionDelegate, @unchecked Sendable {
         guard control, (0...1).contains(p.x), (0...1).contains(p.y) else { return }
         task?.send(.string("\(name):\(Int(p.x*65535)):\(Int(p.y*65535))")) { _ in }
     }
+    func sendPose(_ pose:Pose,origin:V3 = V3(0,0,0)) {
+        guard vr else { return }
+        task?.send(.string(pose.vrPacket(origin:origin))) { _ in }
+    }
     private let decode = DispatchQueue(label:"cozzy.pc.decode",qos:.userInitiated)
     private var decoding = false
     private var failure: ((String) -> Void)?

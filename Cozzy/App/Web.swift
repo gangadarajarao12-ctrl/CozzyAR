@@ -187,7 +187,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
     }
 
     private static func shelf(_ name:String,_ links:[(String,String)]) -> String {
-        "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>*{box-sizing:border-box}body{margin:0;padding:20px;background:#15171c;color:#fff;font:600 19px -apple-system}h1{font-size:30px;margin:2px 4px 14px}div{display:grid;grid-template-columns:1fr 1fr;gap:12px}a{display:flex;align-items:center;justify-content:center;text-align:center;min-height:82px;padding:8px;border-radius:20px;background:#2b2f39;color:#fff;text-decoration:none}</style><h1>\(name)</h1><div>" + links.map { "<a href='\($0.1.replacingOccurrences(of:"&",with:"&amp;"))'>\($0.0)</a>" }.joined()+"</div>"
+        "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>*{box-sizing:border-box}body{margin:0;padding:20px;background:radial-gradient(circle at 20% 0%,#23293a 0%,#12141a 70%);color:#fff;font:600 18px -apple-system}h1{font-size:28px;letter-spacing:-0.02em;margin:2px 4px 14px;color:#f5f7ff}div{display:grid;grid-template-columns:1fr 1fr;gap:12px}a{display:flex;align-items:center;justify-content:center;text-align:center;min-height:78px;padding:10px;border-radius:18px;background:linear-gradient(180deg,rgba(255,255,255,0.13),rgba(255,255,255,0.06));border:1px solid rgba(255,255,255,0.16);color:#fff;text-decoration:none}</style><h1>\(name)</h1><div>" + links.map { "<a href='\($0.1.replacingOccurrences(of:"&",with:"&amp;"))'>\($0.0)</a>" }.joined()+"</div>"
     }
     /// Turns hand clicks into page clicks, also inside embedded players.
     private static let script = """
