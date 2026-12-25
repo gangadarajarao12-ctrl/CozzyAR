@@ -24,6 +24,11 @@ enum RoomPicture {
     case still(MTLTexture,MTLTexture)
 }
 
+private final class KeptTextures: @unchecked Sendable {
+    let items:[CVMetalTexture]
+    init(_ items:[CVMetalTexture]) { self.items = items }
+}
+
 @MainActor final class Renderer {
     let device:MTLDevice
     private let queue:MTLCommandQueue
@@ -49,13 +54,21 @@ enum RoomPicture {
             t.storageMode = .private
             return device.makeTexture(descriptor:t)
         }
+        func zero(_ format:MTLPixelFormat,_ w:Int,_ h:Int,_ bpp:Int) -> MTLTexture? {
+            let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:w,height:h,mipmapped:false)
+            t.usage = .shaderRead
+            guard let tex = device.makeTexture(descriptor:t) else { return nil }
+            let zeros = [UInt8](repeating:0,count:w*h*bpp)
+            tex.replace(region:MTLRegionMake2D(0,0,w,h),mipmapLevel:0,withBytes:zeros,bytesPerRow:w*bpp)
+            return tex
+        }
         guard let draw = try? device.makeRenderPipelineState(descriptor:d),
               let shrink = try? device.makeComputePipelineState(function:a),
               let soften = try? device.makeComputePipelineState(function:b),
               let shape = try? device.makeComputePipelineState(function:c),
               let one = texture(.rgba8Unorm,160,120), let two = texture(.rgba8Unorm,160,120),
-              let field = texture(.rg16Float,384,288), let blank = texture(.r32Float,4,4),
-              let empty = texture(.rgba8Unorm,4,4) else { return nil }
+              let field = texture(.rg16Float,384,288), let blank = zero(.r32Float,4,4,4),
+              let empty = zero(.rgba8Unorm,4,4,4) else { return nil }
         self.device = device; self.queue = queue; self.draw = draw
         self.shrink = shrink; self.soften = soften; self.shape = shape
         small = [one,two]; self.field = field; self.blank = blank; self.empty = empty
@@ -161,9 +174,8 @@ enum RoomPicture {
         e.endEncoding()
         if !together { command.present(drawable) }
         let slots = slots
-        let kept = keep
+        let kept = KeptTextures(keep)
         command.addCompletedHandler { @Sendable _ in _ = kept; slots.signal() }
-        sent = true
         sent = true
         command.commit()
         // Shows this picture in the same instant as the live website moves underneath it.

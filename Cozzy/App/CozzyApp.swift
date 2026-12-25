@@ -82,12 +82,17 @@ struct HeadsetScreen: View {
     let close:()->Void
     @Environment(\.scenePhase) private var phase
     @State private var controls = false
+    @State private var hideTask:Task<Void,Never>?
     var body: some View {
         ZStack(alignment:.bottom) {
             HeadsetSurface(headset:headset).ignoresSafeArea()
                 .onTapGesture {
                     controls = true
-                    DispatchQueue.main.asyncAfter(deadline:.now()+4) { controls = false }
+                    hideTask?.cancel()
+                    hideTask = Task {
+                        try? await Task.sleep(for:.seconds(4))
+                        if !Task.isCancelled { controls = false }
+                    }
                 }
             if headset.renderer == nil {
                 Text("The picture could not start. Close Cozzy AR and open it again.").font(.title3).frame(maxHeight:.infinity)
@@ -101,9 +106,9 @@ struct HeadsetScreen: View {
         .statusBarHidden()
         .defersSystemGestures(on:.all)
         .onAppear { headset.start() }
-        .onDisappear { headset.stop() }
+        .onDisappear { hideTask?.cancel(); headset.stop() }
         .onChange(of:phase) { _,now in
-            if now == .active { headset.start() } else if now == .background { headset.stop() }
+            if now == .active { headset.resume() } else if now == .background { headset.pause() }
         }
     }
 }

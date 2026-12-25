@@ -176,26 +176,28 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
 
         if (w.look.x > 0.5) {
             float shade = boxSDF(p-float2(0,-0.022),extent*0.98,w.pn.w);
-            color *= 1.0-0.38*alpha*exp(-max(shade,0.0)*26.0)*step(0.0,d+aa);
+            float softShadow = boxSDF(p-float2(0,-0.036),extent*0.96,w.pn.w);
+            color *= 1.0-(0.28*exp(-max(shade,0.0)*30.0)+0.16*exp(-max(softShadow,0.0)*12.0))*alpha*step(0.0,d+aa);
         }
         float glass = (1.0-smoothstep(-aa,aa,d))*alpha;
         if (glass > 0.0) {
             float3 body = 0;
             float cover = glass, hole = 0;
             if (w.look.x > 0.5) {
-                // Bend the soft room a little at the rounded edge, like thick glass.
+                // Bend the soft room a little at the rounded edge, like thick spatial glass.
                 float edge = smoothstep(-0.030,0.0,d);
                 float2 away = normalize(p+1e-5);
                 float2 bend = -away*edge*edge*0.05;
-                float3 behind = u.flags.y > 0.5 ? soft.sample(mirror,c+float2(bend.x,-bend.y)).rgb : float3(0.12,0.14,0.18);
+                float3 behind = u.flags.y > 0.5 ? soft.sample(mirror,c+float2(bend.x,-bend.y)).rgb : float3(0.11,0.13,0.17);
                 float grey = dot(behind,float3(0.3,0.59,0.11));
                 behind = mix(float3(grey),behind,1.25)*(1.0-0.45*u.mood.x);
-                body = behind*0.50+float3(0.085,0.092,0.108);
+                body = behind*0.48+float3(0.068,0.075,0.092);
                 float height = saturate(p.y/extent.y*0.5+0.5);
-                body += 0.055*height*height+0.02*w.state.w;
+                body += 0.055*height*height+0.022*w.state.w;
                 float rim = 1.0-smoothstep(0.0,0.0022+aa,abs(d+0.0012));
+                float innerBevel = 1.0-smoothstep(0.0,0.007+aa,abs(d+0.0055));
                 float lit = saturate(dot(normalize(p/extent+1e-5),normalize(float2(-0.45,1.0)))*0.5+0.5);
-                body += rim*(0.10+0.55*lit*lit);
+                body += rim*(0.12+0.58*lit*lit)+innerBevel*0.055*lit;
             }
             float4 ink = labels[i].sample(crisp,t,bias(-0.6));
             float2 b = p-w.spot.xy;
@@ -251,7 +253,9 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
             float size = u.hand[h].z, d = field[h];
             float cover;
             if (u.flags.z > 0.5) {
-                // Real distance from LiDAR decides which pixels belong to the hand.
+                // Real distance from LiDAR decides which pixels belong to the hand, bounded around palm depth.
+                float palmZ = u.hand[h].w;
+                float maxHandZ = palmZ > 0.12 ? min(0.95,palmZ+0.14) : 0.78;
                 float2 dims = float2(depth.get_width(),depth.get_height());
                 float2 g = c*dims-0.5, f = fract(g);
                 int2 i = int2(floor(g));
@@ -260,7 +264,7 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
                 for (int n=0;n<4;n++) {
                     int2 at = clamp(i+int2(n&1,n>>1),int2(0),int2(dims)-1);
                     float z = depth.read(uint2(at)).r;
-                    cover += (z > 0.08 && z < 0.78) ? w[n] : 0.0;
+                    cover += (z > 0.08 && z < maxHandZ) ? w[n] : 0.0;
                 }
                 cover = smoothstep(0.35,0.65,cover)*(1.0-smoothstep(size*0.10,size*0.32,d));
             } else cover = 1.0-smoothstep(-0.004,0.004,d);

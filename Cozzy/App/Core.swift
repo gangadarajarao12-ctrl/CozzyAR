@@ -120,7 +120,8 @@ struct HandTrack {
     var change = Pinch.Change.none
 
     init(shut:Float = 0.34) { pinch.shut = shut }
-    func alive(_ t:Double) -> Bool { t-seen < 0.35 && t-ok[Joint.indexTip] < 0.20 }
+    func alive(_ t:Double) -> Bool { t-seen < 0.35 }
+    func canPoint(_ t:Double) -> Bool { alive(t) && t-ok[Joint.indexTip] < 0.20 }
     func fade(_ t:Double) -> Float { 1-ramp(0.15,0.35,Float(t-seen)) }
 
     static func middle(_ r:HandReading,_ head:Pose) -> V3? {
@@ -156,8 +157,10 @@ struct HandTrack {
         if let d = r.depth { depth = depth.map { $0+(d-$0)*0.35 } ?? d }
         if let d = r.tipDepth { tip = d; tipTime = t }
         open = r.open
-        trail.append((t,pointer(t)))
-        if trail.count > 12 { trail.removeFirst() }
+        if t-ok[Joint.indexTip] < 0.20 {
+            trail.append((t,pointer(t)))
+            if trail.count > 12 { trail.removeFirst() }
+        }
         change = pinch.read(r.pinch,t)
     }
     mutating func tick(_ t:Double) { if change == .none { change = pinch.expire(t) } }
@@ -262,7 +265,7 @@ struct Desk {
     mutating func change(_ id:Int,_ f:(inout Win)->Void) { if let i = index(id) { f(&wins[i]) } }
     var apps:[Win] { wins.filter { $0.shown && $0.kind != .launcher && $0.kind != .keyboard } }
 
-    static let places:[(Float,Float)] = [(0,0),(-0.74,0),(0.74,0),(0,0.52),(-0.74,0.52),(0.74,0.52),(-1.48,0),(1.48,0)]
+    static let places:[(Float,Float)] = [(0,0),(-0.62,0),(0.62,0),(0,0.52),(-0.62,0.52),(0.62,0.52),(-1.24,0),(1.24,0)]
     /// Opens in the first free place around the viewer.
     mutating func open(_ kind:Kind,half:V2,spots:[Spot],view:Area? = nil,head:Pose) -> Int? {
         guard apps.count < Desk.limit else { return nil }
@@ -275,12 +278,14 @@ struct Desk {
         wins.append(w)
         return w.id
     }
-    /// The keyboard sits below the window it types into, a little closer.
+    /// The keyboard sits cleanly below the window it types into, a little closer.
     mutating func openKeyboard(under id:Int,half:V2,spots:[Spot],head:Pose) -> Int {
         for i in wins.indices where wins[i].kind == .keyboard { wins[i].shown = false }
         var w = Win(id:next,kind:.keyboard,half:half,spots:spots,view:nil)
-        let t = self[id]?.goal ?? Pose.facing(head,at:head.p+head.forward)
-        w.goal = Pose.facing(head,at:head.p+unit(unit(t.p-head.p)-t.y*0.46)*0.78)
+        let target = self[id]
+        let t = target?.goal ?? Pose.facing(head,at:head.p+head.forward)
+        let drop = (target.map { $0.half.y*$0.size } ?? 0.25) + half.y + 0.045
+        w.goal = Pose.facing(head,at:t.p-t.y*drop+t.z*0.14)
         w.pose = w.goal
         next += 1
         wins.append(w)
@@ -370,7 +375,8 @@ struct Desk {
         for i in hands.indices {
             let h = hands[i], change = h.change
             hands[i].change = .none
-            if change == .began, !following {
+            if change == .began {
+                guard h.canPoint(t) else { continue }
                 let ray = h.aim(before:t)
                 if let g = grab {
                     // A second hand on the same window resizes it.
@@ -379,13 +385,13 @@ struct Desk {
                         if g.mode == .scrolling { events.append(.dragEnded(g.id,wins[k].inView(g.last))) }
                         grab?.mode = .moving
                     }
-                } else if let (k,p,part) = best(head.p,ray) {
+                } else if let (k,p,part) = best(head.p,ray), !following || !wins[0].shown || wins[k].kind == .launcher {
                     let w = wins[k]
                     let spot = w.pose.p+(w.pose.x*p.x+w.pose.y*p.y)*w.size
                     var g = Grab(hand:i,id:w.id,part:part,origin:ray,shift:ray-h.pointer(t),grip:p,reach:len(spot-head.p),handReach:h.depth,last:p)
-                    if part == .bar || part == .glass { g.mode = .moving; events.append(.grabbed(w.id)) }
+                    if (part == .bar || part == .glass), !following { g.mode = .moving; events.append(.grabbed(w.id)) }
                     grab = g
-                } else { events.append(.air(ray)) }
+                } else if !following { events.append(.air(ray)) }
             } else if change == .ended || change == .lost {
                 if resize?.hand == i { resize = nil }
                 else if grab?.hand == i { release(change == .ended,&events) }
@@ -422,16 +428,16 @@ struct Desk {
 
         // Pointing and touching.
         var over = -1, overBar = false, overSpot = -1
-        for i in hands.indices where hands[i].alive(t) && (grab == nil || grab?.hand == i) {
+        for i in hands.indices where hands[i].canPoint(t) && (grab == nil || grab?.hand == i) {
             let h = hands[i]
             let ray = grab?.hand == i ? unit(h.pointer(t)+(grab?.shift ?? V3(0,0,0))) : h.pointer(t)
             guard let (k,p,part) = best(head.p,ray), grab == nil || wins[k].id == grab?.id else { continue }
             if over < 0 {
                 over = k; overBar = part == .bar
                 if case .spot(let s) = part { overSpot = s }
-                wins[k].cursor = wins[k].cursorOn < 0.05 ? p : mix(wins[k].cursor,p,ease(30,dt))
+                wins[k].cursor = wins[k].cursorOn < 0.05 ? p : mix(wins[k].cursor,p,ease(34,dt))
             }
-            if grab == nil, !following, !h.pinch.closed, let d = h.tip, t-h.tipTime < 0.12 {
+            if grab == nil, !following, !h.pinch.closed, let d = h.tip, t-h.tipTime < 0.22 {
                 let tip = h.joints[Joint.indexTip].at(t), z = -head.local(tip).z
                 guard z > 0.2 else { continue }
                 let v = head.p+tip*(d/z)-wins[k].pose.p
@@ -472,9 +478,9 @@ struct Desk {
         for i in wins.indices {
             let moving = grab?.id == wins[i].id && grab?.mode == .moving
             let waiting = grab?.id == wins[i].id && grab?.mode == .waiting
-            wins[i].pose = Pose.blend(wins[i].pose,wins[i].goal,ease(moving ? 22 : (following ? 5 : 8),dt))
-            go(&wins[i].size,wins[i].sizeGoal,resize != nil ? 22 : 7)
-            go(&wins[i].alpha,wins[i].shown ? 1 : 0,wins[i].shown ? 9 : 16)
+            wins[i].pose = Pose.blend(wins[i].pose,wins[i].goal,ease(moving ? 26 : (following ? 6 : 10),dt))
+            go(&wins[i].size,wins[i].sizeGoal,resize != nil ? 24 : 8)
+            go(&wins[i].alpha,wins[i].shown ? 1 : 0,wins[i].shown ? 10 : 16)
             if i == over, overSpot >= 0 { wins[i].lit = overSpot }
             go(&wins[i].hover,i == over && overSpot >= 0 ? 1 : 0,16)
             go(&wins[i].press,(waiting && wins[i].hover > 0.2) || (touched == wins[i].id && t-touchedAt < 0.14) ? 1 : 0,28)

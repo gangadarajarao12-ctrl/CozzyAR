@@ -1,6 +1,11 @@
 name: Cozzy AR 1.0
 on:
   workflow_dispatch:
+    inputs:
+      pictures:
+        description: "Run simulator screenshots and optical checks"
+        type: boolean
+        default: true
   push:
     branches: [rebuild/native-foundation]
     paths: ['Cozzy/**', '.github/workflows/cozzy.yml']
@@ -28,6 +33,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
       - name: Simulator pictures
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.pictures }}
         timeout-minutes: 12
         run: bash Cozzy/Tools/simulator.sh
       - uses: actions/upload-artifact@v6

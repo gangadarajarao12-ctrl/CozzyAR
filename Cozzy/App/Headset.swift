@@ -15,10 +15,11 @@ import SwiftUI
     private var lens = Lens.load()
     private var desk = Desk(dock:Faces.dock), hands:Hands
     private let shut:Float
-    private var anchors:[Int:UUID] = [:]
+    private var anchors:[Int:ARAnchor] = [:]
     private var head = Pose(), cam = SIMD4<Float>(0.72,0.96,0.5,0.5)
     private var regather = false
-    private var running = false, began = 0.0, lastPicture = 0.0
+    private var running = false, startedOnce = false, began = 0.0, lastPicture = 0.0
+    private var errorRetries = 0
     private var status = "", statusSince = 0.0, shown = ""
     private var still = RoomPicture.none
     private let bump = UIImpactFeedbackGenerator(style:.light)
@@ -54,8 +55,8 @@ import SwiftUI
     func start() {
         guard !running else { return }
         running = true
-        began = CACurrentMediaTime(); lastPicture = began
-        fresh()
+        began = CACurrentMediaTime(); lastPicture = began; errorRetries = 0
+        if !startedOnce { startedOnce = true; fresh() }
         UIApplication.shared.isIdleTimerDisabled = true
         try? AVAudioSession.sharedInstance().setCategory(.playback,mode:.moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -64,9 +65,26 @@ import SwiftUI
         if renderer == nil { Report.shared.note("graphics could not start") }
         if mode == .live { runCamera(fresh:true) }
     }
-    func stop() {
+    func pause() {
         guard running else { return }
         running = false
+        ar.pause()
+        eyes.reset()
+        UIApplication.shared.isIdleTimerDisabled = false
+        Report.shared.note("paused")
+    }
+    func resume() {
+        guard !running else { return }
+        running = true
+        lastPicture = CACurrentMediaTime()
+        UIApplication.shared.isIdleTimerDisabled = true
+        if mode == .live { runCamera(fresh:false) }
+        Report.shared.note("resumed")
+    }
+    func stop() {
+        guard running || startedOnce else { return }
+        running = false
+        startedOnce = false
         ar.pause()
         eyes.code = nil
         eyes.reset()
@@ -96,13 +114,26 @@ import SwiftUI
     nonisolated func session(_ session:ARSession,cameraDidChangeTrackingState camera:ARCamera) { Report.shared.note("room tracking: "+Self.name(camera.trackingState)) }
     nonisolated func sessionWasInterrupted(_ session:ARSession) { Report.shared.note("camera interrupted") }
     nonisolated func sessionShouldAttemptRelocalization(_ session:ARSession) -> Bool { false }
-    nonisolated func sessionInterruptionEnded(_ session:ARSession) { restart("camera is back",after:0) }
-    nonisolated func session(_ session:ARSession,didFailWithError error:Error) { restart("camera problem: "+error.localizedDescription,after:1) }
-    private nonisolated func restart(_ why:String,after:Double) {
+    nonisolated func sessionInterruptionEnded(_ session:ARSession) { restart("camera is back",after:0,countError:false) }
+    nonisolated func session(_ session:ARSession,didFailWithError error:Error) { restart("camera problem: "+error.localizedDescription,after:1,countError:true) }
+    private nonisolated func restart(_ why:String,after:Double,countError:Bool) {
         Report.shared.note(why)
         Task { @MainActor [weak self] in
-            if after > 0 { try? await Task.sleep(for:.seconds(after)) }
             guard let self, self.running else { return }
+            var wait = after
+            if countError {
+                self.errorRetries += 1
+                guard self.errorRetries <= 5 else {
+                    Report.shared.note("camera stopped after 5 retries")
+                    self.say("Camera failed. Exit and retry",6)
+                    return
+                }
+                wait = min(8,pow(2,Double(self.errorRetries-1)))
+            } else {
+                self.errorRetries = 0
+            }
+            if wait > 0 { try? await Task.sleep(for:.seconds(wait)) }
+            guard self.running else { return }
             // Windows stay open. They are placed again in front of the viewer once the room is known.
             self.hands = Hands(shut:self.shut); self.anchors = [:]; self.eyes.reset(); self.regather = true
             self.runCamera(fresh:true)
@@ -124,8 +155,10 @@ import SwiftUI
     func draw(in view:MTKView) {
         guard running, let renderer else { return }
         let now = CACurrentMediaTime()
-        // The accepted grid was drawn at 0.9 of the native resolution.
-        let size = viewport((view.window?.screen ?? UIScreen.main).nativeBounds.size,scale:mode == .grid ? 0.9 : 1)
+        let heat = ProcessInfo.processInfo.thermalState.rawValue
+        // The accepted grid was drawn at 0.9; live mode eases resolution smoothly when warm.
+        let renderScale:CGFloat = mode == .grid ? 0.9 : (mode == .live ? (heat >= ProcessInfo.ThermalState.critical.rawValue ? 0.75 : (heat >= ProcessInfo.ThermalState.serious.rawValue ? 0.85 : 1)) : 1)
+        let size = viewport((view.window?.screen ?? UIScreen.main).nativeBounds.size,scale:renderScale)
         if view.drawableSize != size { view.drawableSize = size }
 
         Report.shared.doing("room")
@@ -135,11 +168,11 @@ import SwiftUI
             if time != lastPicture { lastPicture = time }
             cam = calibration(frame.camera)
             if case .notAvailable = frame.camera.trackingState {} else { head = Pose(frame.camera.transform) }
-            if case .normal = frame.camera.trackingState { steady = true }
+            if case .normal = frame.camera.trackingState { steady = true; errorRetries = 0 }
             tracking = Self.name(frame.camera.trackingState)
             picture = .camera(frame.capturedImage,depth:frame.sceneDepth?.depthMap)
             if !anchors.isEmpty {
-                for a in frame.anchors { if let id = anchors.first(where:{ $0.value == a.identifier })?.key { desk.settle(id,Pose(a.transform).p) } }
+                for a in frame.anchors { if let id = anchors.first(where:{ $0.value.identifier == a.identifier })?.key { desk.settle(id,Pose(a.transform).p) } }
             }
             if regather, steady, now-began > 1 {
                 regather = false
@@ -158,7 +191,7 @@ import SwiftUI
         painted = painted.filter { desk[$0.key] != nil }; pictures = pictures.filter { desk[$0.key] != nil }
 
         Report.shared.doing("games")
-        let tips = hands.slots.filter { $0.alive(now) && now-$0.tipTime < 0.12 }.compactMap { h -> V3? in
+        let tips = hands.slots.filter { $0.canPoint(now) && now-$0.tipTime < 0.22 }.compactMap { h -> V3? in
             let d = h.joints[Joint.indexTip].at(now), z = -head.local(d).z
             guard let m = h.tip, z > 0.2 else { return nil }
             return head.p+d*(m/z)
@@ -181,9 +214,9 @@ import SwiftUI
         }
         if view.presentsWithTransaction != showing { view.presentsWithTransaction = showing }
         if !renderer.render(view,hand,sheets,orbs,picture,bones,together:showing) { Report.shared.skip() }
-        let heat = ProcessInfo.processInfo.thermalState.rawValue
-        eyes.hot = heat >= ProcessInfo.ThermalState.serious.rawValue
-        Report.shared.frame("room \(tracking), windows \(desk.apps.count), heat \(heat)")
+        let heatNow = ProcessInfo.processInfo.thermalState.rawValue
+        eyes.hot = heatNow >= ProcessInfo.ThermalState.serious.rawValue
+        Report.shared.frame("room \(tracking), windows \(desk.apps.count), heat \(heatNow)")
     }
 
     // What happens.
@@ -191,14 +224,14 @@ import SwiftUI
     private func pop() { bump.impactOccurred(intensity:0.9); AudioServicesPlaySystemSound(1306) }
     private func unpin(_ id:Int) {
         guard let old = anchors.removeValue(forKey:id) else { return }
-        if let a = ar.currentFrame?.anchors.first(where:{ $0.identifier == old }) { ar.remove(anchor:a) }
+        ar.remove(anchor:old)
     }
     /// Ties a window to the real room.
     private func pin(_ id:Int) {
         unpin(id)
         guard mode == .live, let w = desk[id] else { return }
         let a = ARAnchor(name:"window",transform:w.goal.matrix)
-        anchors[id] = a.identifier
+        anchors[id] = a
         ar.add(anchor:a)
     }
     private func react(_ event:Desk.Event,_ now:Double) {
@@ -363,12 +396,13 @@ import SwiftUI
                 label = paint(w.id,"\(words)|\(dimmed)") { Faces.drawDock(hint:words,dimmed:dimmed) }
             case .web:
                 let live = web.live == w.id, title = live ? web.title(w.id) : "Paused. Pinch to use"
-                label = paint(w.id,"\(title)|\(w.cinema != nil)") { Faces.drawWeb(title,cinema:w.cinema != nil,playing:live) }
                 if live { content = 1 }
                 else if let (image,n) = web.still(w.id) {
                     if pictures[w.id]?.key != n { pictures[w.id] = (n,picture(image)) }
                     media = pictures[w.id]?.texture; content = media == nil ? 0 : 2
                 }
+                let paused = !live && media == nil
+                label = paint(w.id,"\(title)|\(w.cinema != nil)|\(paused)") { Faces.drawWeb(title,cinema:w.cinema != nil,playing:live,paused:paused) }
             case .pc:
                 let title = pcFrame != nil ? "My PC" : "Connect your PC"
                 label = paint(w.id,"\(title)|\(w.cinema != nil)|\(pcRight)") { Faces.drawPc(title,cinema:w.cinema != nil,right:pcRight) }
@@ -454,8 +488,9 @@ import SwiftUI
         for (i,h) in hands.slots.enumerated() {
             let (list,index,thumb) = h.alive(now) ? Self.bones(h,head,time,now) : ([],nil,nil)
             bones.append(list)
-            let away = V2(9,9), a = index ?? away, b = thumb ?? away
-            let look = SIMD4(list.isEmpty ? 0 : h.fade(now),h.pinch.closed ? 1 : 0,h.size,0)
+            let showTips = h.canPoint(now)
+            let away = V2(9,9), a = showTips ? (index ?? away) : away, b = showTips ? (thumb ?? away) : away
+            let look = SIMD4(list.isEmpty ? 0 : h.fade(now),h.pinch.closed ? 1 : 0,h.size,h.depth ?? 0)
             let tips = SIMD4(a.x,a.y,b.x,b.y)
             if i == 0 { u.handA = look; u.tipsA = tips } else { u.handB = look; u.tipsB = tips }
         }

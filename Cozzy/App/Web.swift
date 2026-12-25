@@ -9,7 +9,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
     enum Site: String { case youtube, anime, movies, browser }
     static let size = CGSize(width:512,height:288)
     private static let edge:CGFloat = 10
-    private struct Page { let view:WKWebView, site:Site; var title:String; var still:CGImage? = nil; var count = 0 }
+    private struct Page { let view:WKWebView, site:Site; var title:String; var loaded = false; var still:CGImage? = nil; var count = 0 }
     let base = UIView()
     private let pair = PairView(), clip = UIView(), sheet = UIView()
     private var pages:[Int:Page] = [:]
@@ -44,6 +44,9 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         c.userContentController.add(Relay(self),name:"cozzy")
         let v = WKWebView(frame:CGRect(origin:CGPoint(x:Self.edge,y:Self.edge),size:Self.size),configuration:c)
         v.navigationDelegate = self; v.uiDelegate = self
+        v.isOpaque = false
+        v.backgroundColor = UIColor(white:0.07,alpha:1)
+        v.scrollView.backgroundColor = UIColor(white:0.07,alpha:1)
         v.scrollView.contentInsetAdjustmentBehavior = .never
         v.isUserInteractionEnabled = false
         pages[id] = Page(view:v,site:site,title:"Loading")
@@ -61,13 +64,19 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
     func activate(_ id:Int) {
         guard live != id, let p = pages[id] else { return }
         if let old = live, let q = pages[old] {
-            q.view.takeSnapshot(with:nil) { [weak self] image,_ in
-                guard let self else { return }
-                self.pages[old]?.still = image?.cgImage; self.pages[old]?.count += 1
-                if self.live != old { q.view.removeFromSuperview() }
-            }
             q.view.pauseAllMediaPlayback(completionHandler:nil)
-            sheet.sendSubviewToBack(q.view)
+            if q.loaded {
+                q.view.takeSnapshot(with:nil) { [weak self] image,_ in
+                    guard let self, self.live != old else { return }
+                    if let cg = image?.cgImage, !Self.isBlankWhite(cg) {
+                        self.pages[old]?.still = cg; self.pages[old]?.count += 1
+                    }
+                    q.view.removeFromSuperview()
+                }
+                sheet.sendSubviewToBack(q.view)
+            } else {
+                q.view.removeFromSuperview()
+            }
         }
         live = id
         sheet.addSubview(p.view)
@@ -131,8 +140,25 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
     // Navigation.
     private func id(of v:WKWebView) -> Int? { pages.first { $0.value.view === v }?.key }
     private func title(_ v:WKWebView,_ t:String) { if let i = id(of:v) { pages[i]?.title = t } }
-    func webView(_ v:WKWebView,didStartProvisionalNavigation n:WKNavigation!) { title(v,"Loading") }
+    private static func isBlankWhite(_ image:CGImage) -> Bool {
+        let w = 8, h = 6
+        var px = [UInt8](repeating:0,count:w*h*4)
+        guard let ctx = CGContext(data:&px,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+        ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+        var sum = 0.0, sq = 0.0
+        for i in stride(from:0,to:px.count,by:4) {
+            let l = (0.299*Double(px[i])+0.587*Double(px[i+1])+0.114*Double(px[i+2]))/255
+            sum += l; sq += l*l
+        }
+        let n = Double(w*h), mean = sum/n, variance = max(0,sq/n-mean*mean)
+        return mean > 0.96 && variance < 0.002
+    }
+    func webView(_ v:WKWebView,didStartProvisionalNavigation n:WKNavigation!) {
+        if let i = id(of:v) { pages[i]?.loaded = false; pages[i]?.title = "Loading" }
+    }
     func webView(_ v:WKWebView,didFinish n:WKNavigation!) {
+        if let i = id(of:v) { pages[i]?.loaded = true }
         let name = v.url?.host?.replacingOccurrences(of:"www.",with:"").replacingOccurrences(of:"m.youtube",with:"youtube")
         title(v,name ?? id(of:v).flatMap { site($0)?.rawValue.capitalized } ?? "")
     }
@@ -175,6 +201,14 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
       const keys = () => { try { webkit.messageHandlers.cozzy.postMessage('keys'); } catch (_) {} };
       const focused = () => { let e = document.activeElement; while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement; return e; };
       const frames = m => { for (const f of document.querySelectorAll('iframe')) into(f,Object.assign({},m),0,0); };
+      const fillFrames = t => {
+        for (const f of document.querySelectorAll('iframe')) {
+          try {
+            if (f.src && new URL(f.src,location.origin).origin === location.origin)
+              f.contentWindow.postMessage({__cozzy:1,act:'fill',t},location.origin);
+          } catch (_) {}
+        }
+      };
       const api = {
         tap(x,y) {
           const e = find(x,y); if (!e) return;
@@ -210,7 +244,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         },
         fill(t) {
           const e = focused();
-          if (!edits(e)) { frames({act:'fill',t}); return; }
+          if (!edits(e)) { fillFrames(t); return; }
           if (e.isContentEditable) { document.execCommand('selectAll'); document.execCommand('insertText',false,t); }
           else {
             const kind = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement;

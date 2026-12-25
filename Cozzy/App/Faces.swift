@@ -110,12 +110,21 @@ import UIKit
             b.text(hint,0.0215,.medium,0.95,in:r)
         }
     }
-    static func drawWeb(_ title:String,cinema:Bool,playing:Bool) -> CGContext? {
+    static func drawWeb(_ title:String,cinema:Bool,playing:Bool,paused:Bool = false) -> CGContext? {
         paint(screenHalf) { b in
             let icons = ["back":"chevron.left","home":"house.fill","play":"playpause.fill","type":"keyboard","cinema":"tv","close":"xmark"]
             for s in web {
                 if s.id == "address" { b.pill(s,0.13); b.text(title,0.0205,.medium,0.95,in:b.box(s).insetBy(dx:24,dy:0)) }
                 else if let i = icons[s.id] { b.button(s,i,on:s.id == "cinema" && cinema) }
+            }
+            if paused {
+                let c = b.at(screenView.c), w = CGFloat(screenView.h.x*2)*b.scale, h = CGFloat(screenView.h.y*2)*b.scale
+                let card = CGRect(x:c.x-w/2,y:c.y-h/2,width:w,height:h)
+                UIColor(red:0.08,green:0.09,blue:0.12,alpha:0.96).setFill()
+                UIBezierPath(roundedRect:card,cornerRadius:20).fill()
+                b.icon("pause.circle.fill",0.068,at:b.at(screenView.c+V2(0,0.036)),0.82)
+                b.text("Paused",0.032,.semibold,0.94,y:screenView.c.y-0.028)
+                b.text("Pinch anywhere to resume",0.021,.medium,0.68,y:screenView.c.y-0.068)
             }
         }
     }
