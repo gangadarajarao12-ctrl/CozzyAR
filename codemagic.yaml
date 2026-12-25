@@ -1,0 +1,40 @@
+workflows:
+  cozzy-iphone:
+    name: Cozzy AR iPhone (fast, unsigned IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 15
+    environment:
+      xcode: latest
+      node: latest
+    scripts:
+      - name: Test and package Cozzy AR
+        script: |
+          set -euo pipefail
+          BUILD_NUM="$((120 + ${PROJECT_BUILD_NUMBER:-1}))"
+          echo "Building Cozzy AR build $BUILD_NUM"
+          bash Cozzy/Tools/build.sh "$BUILD_NUM"
+    artifacts:
+      - Cozzy/build/CozzyAR.ipa
+      - Cozzy/build/SHA256.txt
+
+  cozzy-pictures:
+    name: Cozzy AR iPhone + Simulator Optics Check
+    instance_type: mac_mini_m2
+    max_build_duration: 25
+    environment:
+      xcode: latest
+      node: latest
+    scripts:
+      - name: Test and package Cozzy AR
+        script: |
+          set -euo pipefail
+          BUILD_NUM="$((120 + ${PROJECT_BUILD_NUMBER:-1}))"
+          bash Cozzy/Tools/build.sh "$BUILD_NUM"
+      - name: Simulator screenshots and v0.4 optics check
+        script: |
+          bash Cozzy/Tools/simulator.sh
+    artifacts:
+      - Cozzy/build/CozzyAR.ipa
+      - Cozzy/build/SHA256.txt
+      - Cozzy/build/*.png
+      - Cozzy/build/*.txt
