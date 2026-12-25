@@ -84,8 +84,7 @@ struct HandObservation {
             span(0, Joint.middleBase),
             span(Joint.indexBase, Joint.littleBase) * 1.32,
             span(Joint.indexBase, 6) * 2.25,
-            span(Joint.middleBase, 10) * 2.10,
-            span(2, 3) * 2.65
+            span(Joint.middleBase, 10) * 2.10
         )
     }
 

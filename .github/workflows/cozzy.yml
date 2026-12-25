@@ -33,7 +33,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
       - name: Simulator pictures
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.pictures }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.pictures }}
         timeout-minutes: 12
         run: bash Cozzy/Tools/simulator.sh
       - uses: actions/upload-artifact@v6
