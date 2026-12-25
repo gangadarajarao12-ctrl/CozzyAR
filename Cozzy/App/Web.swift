@@ -536,7 +536,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         if (!e || !e.matches) return false;
         if (e.matches('.ytp-fullscreen-button')) return true;
         const lbl = ((e.getAttribute && (e.getAttribute('aria-label') || e.getAttribute('title'))) || '').toLowerCase();
-        return /full\s*screen/.test(lbl);
+        return lbl.includes('full screen') || lbl.includes('fullscreen');
       };
       let dragTarget = null, panState = null;
       const panBox = () => {
