@@ -115,6 +115,12 @@ import SwiftUI
         let c = ARWorldTrackingConfiguration()
         c.worldAlignment = .gravity
         c.isAutoFocusEnabled = true
+        // Prefer ARKit's fastest 60 fps wide camera format (cuts capture latency from 33 ms to 16.7 ms on Pro Max).
+        if let fastest = ARWorldTrackingConfiguration.supportedVideoFormats
+            .filter({ $0.framesPerSecond >= 60 })
+            .max(by:{ $0.imageResolution.width*$0.imageResolution.height < $1.imageResolution.width*$1.imageResolution.height }) {
+            c.videoFormat = fastest
+        }
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { c.frameSemantics.insert(.sceneDepth) }
         ar.run(c,options:fresh ? [.resetTracking,.removeExistingAnchors] : [])
         let size = c.videoFormat.imageResolution
@@ -168,6 +174,9 @@ import SwiftUI
         guard running, let renderer else { return }
         let now = CACurrentMediaTime()
         let heat = ProcessInfo.processInfo.thermalState.rawValue
+        // Adaptive ProMotion (120 Hz on cool iPhone 17 Pro Max, stepping cleanly down to 60 Hz when warm).
+        let targetFPS = (mode == .live && heat == ProcessInfo.ThermalState.nominal.rawValue && (view.window?.screen ?? UIScreen.main).maximumFramesPerSecond >= 120) ? 120 : 60
+        if view.preferredFramesPerSecond != targetFPS { view.preferredFramesPerSecond = targetFPS }
         // The accepted grid was drawn at 0.9; live mode eases resolution smoothly when warm.
         let renderScale:CGFloat = mode == .grid ? 0.9 : (mode == .live ? (heat >= ProcessInfo.ThermalState.critical.rawValue ? 0.75 : (heat >= ProcessInfo.ThermalState.serious.rawValue ? 0.85 : 1)) : 1)
         let size = viewport((view.window?.screen ?? UIScreen.main).nativeBounds.size,scale:renderScale)

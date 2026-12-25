@@ -391,15 +391,10 @@ struct TrackedHand {
         if !pinch.isLockingAim { lockedAim = nil }
     }
 
-    /// Stabilized pointing direction: blends index tip with the knuckle base so wrist micro-jitter
-    /// is damped out, without sacrificing fine aiming on small targets.
+    /// Stabilized pointing direction from the index fingertip alone so opening the thumb
+    /// to release a pinch never pulls the cursor sideways into an accidental scroll.
     func rawPointer(_ t: Double) -> V3 {
-        let idx = unit(joints[Joint.indexTip].at(t))
-        guard t - ok[Joint.indexBase] < 0.28, t - ok[Joint.thumbTip] < 0.28 else { return idx }
-        if pinch.closed {
-            return unit(mix(idx, unit(joints[Joint.thumbTip].at(t)), 0.45))
-        }
-        return idx
+        unit(joints[Joint.indexTip].at(t))
     }
 
     /// Public pointer used for cursor hover & drag. Returns the pre-pinch locked ray while closing!
