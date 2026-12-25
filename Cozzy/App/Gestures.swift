@@ -242,7 +242,7 @@ struct HandObservation {
             let bend1 = (1 - d12) * 0.5
             let bend2: Float = l3 > 0.004 ? (1 - max(-1, min(1, dot(u2, (tip - dip) / l3)))) * 0.5 : bend1
             let fold = max(0, min(1, 1 - len(tip - mcp) / max(0.015, l1 * 1.9)))
-            return min(1, max(0, max(bend1 * 0.70 + bend2 * 0.30, fold * 0.85)))
+            return min(1, max(0, max(bend1 * 0.75 + max(bend1, bend2) * 0.25, fold * 0.85)))
         }
         guard let w = pos(Joint.wrist, minConf: 0.22),
               let mcp = pos(base, minConf: 0.22),
