@@ -385,14 +385,14 @@ struct Desk {
             }
         }
 
-        // Hold an open palm still for ~0.85 s to show or hide the apps.
+        // Hold an open palm still for ~1.15 s to show or hide the apps (tighter motion guard avoids accidental triggers).
         palm = 0
         let candidate = grab == nil && !following ? hands.indices.first(where:{ hands[$0].alive(t) && hands[$0].openPalm }) : nil
         if let i = candidate {
             let c = hands[i].center
-            if palmSince == nil || len(c-palmAt) > 0.11 || palmHand != i { palmSince = t; palmAt = c; palmHand = i }
+            if palmSince == nil || len(c-palmAt) > 0.08 || palmHand != i { palmSince = t; palmAt = c; palmHand = i }
             if !palmSpent {
-                palm = max(0,Float((t-palmSince!-0.25)/0.60))
+                palm = max(0,Float((t-palmSince!-0.36)/0.72))
                 if palm >= 1 {
                     palmSpent = true; palm = 0
                     let seen = wins[0].shown && dot(unit(wins[0].pose.p-head.p),head.forward) > 0.85

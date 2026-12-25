@@ -16,8 +16,9 @@ final class MediaPipeHands: @unchecked Sendable {
     private(set) var backendName = "off"
 
     private let ciContext: CIContext = {
+        // Low-priority Metal context so downscaling never stalls the stereo headset frame.
         if let dev = MTLCreateSystemDefaultDevice() {
-            return CIContext(mtlDevice: dev, options: [.cacheIntermediates: false])
+            return CIContext(mtlDevice: dev, options: [.cacheIntermediates: false, .priorityRequestLow: true])
         }
         return CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
     }()
@@ -44,9 +45,9 @@ final class MediaPipeHands: @unchecked Sendable {
             options.baseOptions.delegate = delegate
             options.runningMode = .video
             options.numHands = 2
-            options.minHandDetectionConfidence = 0.45
-            options.minHandPresenceConfidence = 0.45
-            options.minTrackingConfidence = 0.35
+            options.minHandDetectionConfidence = 0.38
+            options.minHandPresenceConfidence = 0.38
+            options.minTrackingConfidence = 0.28
             do {
                 landmarker = try HandLandmarker(options: options)
                 backendName = name

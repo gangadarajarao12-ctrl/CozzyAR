@@ -175,8 +175,8 @@ import SwiftUI
         guard running, let renderer else { return }
         let now = CACurrentMediaTime()
         let heat = ProcessInfo.processInfo.thermalState.rawValue
-        // Adaptive ProMotion (120 Hz on cool iPhone 17 Pro Max, stepping cleanly down to 60 Hz when warm).
-        let targetFPS = (mode == .live && heat == ProcessInfo.ThermalState.nominal.rawValue && (view.window?.screen ?? UIScreen.main).maximumFramesPerSecond >= 120) ? 120 : 60
+        // Lock cleanly to 60 fps matching ARKit's 60 fps camera so stereo WKWebView sync + MediaPipe never judder.
+        let targetFPS = (mode == .live && web.live == nil && heat == ProcessInfo.ThermalState.nominal.rawValue && (view.window?.screen ?? UIScreen.main).maximumFramesPerSecond >= 120) ? 120 : 60
         if view.preferredFramesPerSecond != targetFPS { view.preferredFramesPerSecond = targetFPS }
         // The accepted grid was drawn at 0.9; live mode eases resolution smoothly when warm.
         let renderScale:CGFloat = mode == .grid ? 0.9 : (mode == .live ? (heat >= ProcessInfo.ThermalState.critical.rawValue ? 0.75 : (heat >= ProcessInfo.ThermalState.serious.rawValue ? 0.85 : 1)) : 1)
@@ -517,7 +517,7 @@ import SwiftUI
             default: next = "\(tag)\(cm) · \(active.pinch.debugReason)"
             }
         } else {
-            next = desk.following ? "\(style) · Raise hand to pick an app" : "Hold hand in view (\(style))"
+            next = desk.following ? "\(style) · Raise hand (\(eyes.lastEngine))" : "Hold hand in view (\(eyes.lastEngine))"
         }
         if now-lastPicture > 1.5 && mode == .live { next = "Waiting for the camera" }
         else if !steady && mode == .live { next = tracking == "too dark or plain" ? "Turn on a light or look around" : "Look around slowly" }

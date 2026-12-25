@@ -30,10 +30,14 @@ final class HandEye: @unchecked Sendable {
     private var failed = false
     private var isHot = false
     private var mode:TrackerMode = .fusion
+    private var mpMisses = 0
+    private var usingFallback = false
+    private var visProbeCount = 0
     private(set) var lastEngine = "idle"
+    private(set) var lastMs = 0
     var trackerMode:TrackerMode {
         get { lock.lock(); defer { lock.unlock() }; return mode }
-        set { lock.lock(); mode = newValue; lock.unlock() }
+        set { lock.lock(); mode = newValue; mpMisses = 0; usingFallback = false; visProbeCount = 0; lock.unlock() }
     }
     var mediaPipeStatus:String { mediaPipe.backendName }
     var hot:Bool {
@@ -52,23 +56,54 @@ final class HandEye: @unchecked Sendable {
     func take() -> Result? { lock.lock(); defer { lock.unlock() }; let r = ready; ready = nil; return r }
 
     /// Synchronous dual-engine detection used by HandSetup preview camera (already off main thread).
+    /// Uses sticky hysteresis so Fusion never flickers frame-by-frame between 3D MP and 2D Vision.
     func detectBuffer(_ buf:CVPixelBuffer,calibration k:SIMD4<Float>,at t:Double) -> (hands:[HandObservation],engine:String) {
+        let began = CACurrentMediaTime()
         let activeMode = trackerMode
-        var used = "VIS"
-        if activeMode != .appleVision,
-           let mpHands = mediaPipe.detect(pixelBuffer:buf,calibration:k,depth:nil,depthConf:nil,at:t) {
-            if !mpHands.isEmpty || activeMode == .mediapipe3D {
-                used = "MP3D"
-                lock.lock(); lastEngine = used; lock.unlock()
-                return (mpHands,used)
+        var result:([HandObservation],String) = ([],"ERR")
+        if activeMode == .appleVision {
+            result = runVision(buf,k:k,depth:nil,depthConf:nil,tag:"VIS")
+        } else if activeMode == .mediapipe3D {
+            let mp = mediaPipe.detect(pixelBuffer:buf,calibration:k,depth:nil,depthConf:nil,at:t) ?? []
+            result = (mp,"MP3D·\(mediaPipe.backendName.prefix(1))")
+        } else {
+            // Sticky Fusion: try MP3D unless already resting on Vision fallback (probe MP3D every 6th frame).
+            let shouldTryMP = !usingFallback || visProbeCount >= 6
+            if shouldTryMP {
+                visProbeCount = 0
+                if let mpHands = mediaPipe.detect(pixelBuffer:buf,calibration:k,depth:nil,depthConf:nil,at:t) {
+                    if !mpHands.isEmpty {
+                        mpMisses = 0; usingFallback = false
+                        result = (mpHands,"MP3D·\(mediaPipe.backendName.prefix(1))")
+                    } else {
+                        mpMisses += 1
+                        if mpMisses >= 4 {
+                            usingFallback = true
+                            result = runVision(buf,k:k,depth:nil,depthConf:nil,tag:"VIS(fb)")
+                        } else {
+                            // Hold briefly on MP3D rather than flickering into Vision on a 1-frame miss.
+                            result = ([],"MP3D·\(mediaPipe.backendName.prefix(1))")
+                        }
+                    }
+                } else {
+                    usingFallback = true
+                    result = runVision(buf,k:k,depth:nil,depthConf:nil,tag:"VIS(fb)")
+                }
+            } else {
+                visProbeCount += 1
+                result = runVision(buf,k:k,depth:nil,depthConf:nil,tag:"VIS(fb)")
             }
         }
+        let ms = Int(((CACurrentMediaTime()-began)*1000).rounded())
+        let label = "\(result.1) \(ms)ms"
+        lock.lock(); lastEngine = label; lastMs = ms; lock.unlock()
+        return (result.0,label)
+    }
+
+    private func runVision(_ buf:CVPixelBuffer,k:SIMD4<Float>,depth:CVPixelBuffer?,depthConf:CVPixelBuffer?,tag:String) -> ([HandObservation],String) {
         do {
             try VNImageRequestHandler(cvPixelBuffer:buf,orientation:.up,options:[:]).perform([request])
-            let vis = (request.results ?? []).compactMap { Self.read($0,k,nil) }
-            used = activeMode == .fusion ? "VIS(fb)" : "VIS"
-            lock.lock(); lastEngine = used; lock.unlock()
-            return (vis,used)
+            return ((request.results ?? []).compactMap { Self.read($0,k,depth,depthConf) },tag)
         } catch {
             return ([],"ERR")
         }
@@ -77,8 +112,8 @@ final class HandEye: @unchecked Sendable {
     func offer(_ frame:ARFrame) {
         let t = frame.timestamp
         lock.lock()
-        // Slightly faster scan cadence while hands are active; calm down when idle or warm.
-        let every = isHot ? 0.055 : (t-lastFound > 3.5 ? 0.055 : 0.025)
+        // Smooth 30 Hz active scan (55 ms when warm/idle) keeps GPU headroom clear for stereo video.
+        let every = isHot ? 0.055 : (t-lastFound > 3.5 ? 0.055 : 0.033)
         guard t-last >= every else { lock.unlock(); return }
         guard !busy else { lock.unlock(); Report.shared.skip(); return }
         busy = true; last = t
@@ -90,25 +125,54 @@ final class HandEye: @unchecked Sendable {
             let began = CACurrentMediaTime()
             var hands:[HandObservation] = [], problem:String?, used = "VIS"
             autoreleasepool {
-                var needVision = activeMode == .appleVision
-                if activeMode != .appleVision {
-                    if let mpHands = mediaPipe.detect(pixelBuffer:picture.image,calibration:k,depth:picture.depth,depthConf:picture.depthConf,at:t) {
-                        if !mpHands.isEmpty || activeMode == .mediapipe3D {
-                            hands = mpHands
-                            used = "MP3D"
-                        } else {
-                            needVision = true
-                        }
-                    } else {
-                        needVision = true
-                    }
-                }
-                if needVision {
+                if activeMode == .appleVision {
                     do {
                         try VNImageRequestHandler(cvPixelBuffer:picture.image,orientation:.up,options:[:]).perform([request])
                         hands = (request.results ?? []).compactMap { Self.read($0,k,picture.depth,picture.depthConf) }
-                        used = activeMode == .fusion ? "VIS(fb)" : "VIS"
+                        used = "VIS"
                     } catch { problem = error.localizedDescription }
+                } else if activeMode == .mediapipe3D {
+                    hands = mediaPipe.detect(pixelBuffer:picture.image,calibration:k,depth:picture.depth,depthConf:picture.depthConf,at:t) ?? []
+                    used = "MP3D·\(mediaPipe.backendName.prefix(1))"
+                } else {
+                    // Sticky Fusion: never run both detectors back-to-back on a single-frame miss.
+                    let shouldTryMP = !usingFallback || visProbeCount >= 6
+                    if shouldTryMP {
+                        visProbeCount = 0
+                        if let mpHands = mediaPipe.detect(pixelBuffer:picture.image,calibration:k,depth:picture.depth,depthConf:picture.depthConf,at:t) {
+                            if !mpHands.isEmpty {
+                                mpMisses = 0; usingFallback = false
+                                hands = mpHands
+                                used = "MP3D·\(mediaPipe.backendName.prefix(1))"
+                            } else {
+                                mpMisses += 1
+                                if mpMisses >= 4 {
+                                    usingFallback = true
+                                    do {
+                                        try VNImageRequestHandler(cvPixelBuffer:picture.image,orientation:.up,options:[:]).perform([request])
+                                        hands = (request.results ?? []).compactMap { Self.read($0,k,picture.depth,picture.depthConf) }
+                                        used = "VIS(fb)"
+                                    } catch { problem = error.localizedDescription }
+                                } else {
+                                    used = "MP3D·\(mediaPipe.backendName.prefix(1))"
+                                }
+                            }
+                        } else {
+                            usingFallback = true
+                            do {
+                                try VNImageRequestHandler(cvPixelBuffer:picture.image,orientation:.up,options:[:]).perform([request])
+                                hands = (request.results ?? []).compactMap { Self.read($0,k,picture.depth,picture.depthConf) }
+                                used = "VIS(fb)"
+                            } catch { problem = error.localizedDescription }
+                        }
+                    } else {
+                        visProbeCount += 1
+                        do {
+                            try VNImageRequestHandler(cvPixelBuffer:picture.image,orientation:.up,options:[:]).perform([request])
+                            hands = (request.results ?? []).compactMap { Self.read($0,k,picture.depth,picture.depthConf) }
+                            used = "VIS(fb)"
+                        } catch { problem = error.localizedDescription }
+                    }
                 }
                 round += 1
                 if let code, round%8 == 0 {
@@ -122,12 +186,15 @@ final class HandEye: @unchecked Sendable {
                 }
             }
             let now = CACurrentMediaTime()
+            let ms = Int(((now-began)*1000).rounded())
+            let label = "\(used) \(ms)ms"
             Report.shared.scan(found:hands.count,took:now-began,age:now-t)
             lock.lock()
             busy = false
-            lastEngine = used
+            lastEngine = label
+            lastMs = ms
             if id == run {
-                ready = Result(hands:hands,head:head,time:t,engine:used)
+                ready = Result(hands:hands,head:head,time:t,engine:label)
                 if !hands.isEmpty { lastFound = t }
             }
             let tell = problem != nil && !failed

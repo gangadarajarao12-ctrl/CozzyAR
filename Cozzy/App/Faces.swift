@@ -86,6 +86,13 @@ import UIKit
 
     static func drawDock(hint:String,mood:Float,clock:String = "") -> CGContext? {
         paint(dock.half) { b in
+            // Subtle dark translucent tray keeps icons crisp even when opened in front of live video.
+            let tray = CGRect(x:18,y:16,width:CGFloat(b.ctx.width)-36,height:CGFloat(b.ctx.height)-110)
+            UIColor(red:0.05,green:0.06,blue:0.09,alpha:0.56).setFill()
+            UIBezierPath(roundedRect:tray,cornerRadius:76).fill()
+            UIColor(white:1,alpha:0.16).setStroke()
+            let trayBorder = UIBezierPath(roundedRect:tray.insetBy(dx:1.5,dy:1.5),cornerRadius:74.5)
+            trayBorder.lineWidth = 3; trayBorder.stroke()
             let moodName = mood < 0.25 ? "Room mood" : (mood < 0.72 ? "Twilight" : "Cinema dark")
             let moodIcon = mood < 0.25 ? "moon.stars.fill" : (mood < 0.72 ? "sparkles" : "sun.max.fill")
             for (s,a) in zip(dock.spots,apps) {

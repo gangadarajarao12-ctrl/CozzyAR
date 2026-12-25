@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import SwiftUI
 import Vision
 
@@ -47,101 +47,102 @@ struct HandSetupView: View {
     @StateObject private var model = HandSetupModel()
 
     var body: some View {
-        HStack(spacing:20) {
+        HStack(spacing:16) {
             ZStack {
+                Color.black
                 CameraPreview(session:model.session)
-                    .clipShape(RoundedRectangle(cornerRadius:18))
                 SkeletonOverlay(points:model.points,confs:model.confs,progress:model.progress,pinched:model.state == .pinched)
-                    .clipShape(RoundedRectangle(cornerRadius:18))
                 VStack {
                     HStack {
                         Text(model.badge)
                             .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal,12).padding(.vertical,6)
+                            .padding(.horizontal,12).padding(.vertical,5)
                             .background(model.state == .pinched ? Color.mint.opacity(0.85) : Color.black.opacity(0.65), in:Capsule())
                             .foregroundStyle(model.state == .pinched ? .black : .white)
                         Spacer()
                         Text("Clicks: \(model.clicks)")
                             .font(.subheadline.monospacedDigit().weight(.semibold))
-                            .padding(.horizontal,10).padding(.vertical,6)
+                            .padding(.horizontal,10).padding(.vertical,5)
                             .background(.black.opacity(0.65), in:Capsule())
                     }
                     Spacer()
-                }.padding(12)
+                }.padding(10)
             }
+            .aspectRatio(16.0/9.0, contentMode:.fit)
+            .clipShape(RoundedRectangle(cornerRadius:16))
+            .overlay(RoundedRectangle(cornerRadius:16).stroke(Color.white.opacity(0.18),lineWidth:1))
             .frame(maxWidth:.infinity, maxHeight:.infinity)
-            .overlay(RoundedRectangle(cornerRadius:18).stroke(Color.white.opacity(0.18),lineWidth:1))
 
-            VStack(alignment:.leading,spacing:14) {
-                HStack {
-                    Text("Hand Setup").font(.title2.weight(.bold))
-                    Spacer()
-                    Button("Done") { dismiss() }.fontWeight(.semibold)
-                }
-                Text("Test pinches here before putting on the headset. Uses the exact same dual tracker (MediaPipe 3D + Apple Vision fallback).").font(.caption).foregroundStyle(.secondary)
-
-                VStack(alignment:.leading,spacing:6) {
+            ScrollView(.vertical, showsIndicators:false) {
+                VStack(alignment:.leading,spacing:9) {
                     HStack {
-                        Text("Pinch meter").font(.caption.weight(.semibold))
+                        Text("Hand Setup").font(.title3.weight(.bold))
                         Spacer()
-                        Text("\(model.engineLabel) · \(Int((model.progress*100).rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Button("Done") { dismiss() }.font(.subheadline.weight(.semibold))
                     }
-                    ProgressView(value:Double(model.progress))
-                        .tint(model.state == .pinched ? .mint : (model.state == .closing ? .cyan : .white))
-                    Text(String(format:"Trigger %.2f · Reading %@%@",model.closeThreshold,model.liveMetric.map { String(format:"%.2f",$0) } ?? "--",model.liveMeters.map { String(format:" · %.1f cm",$0*100) } ?? ""))
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
-                    Text(model.reason)
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.mint)
-                }
 
-                VStack(alignment:.leading,spacing:6) {
-                    Text("Tracker").font(.caption.weight(.semibold))
-                    Picker("Tracker",selection:$model.trackerMode) {
-                        ForEach(TrackerMode.allCases,id:\.self) { m in
-                            Text(m.label).tag(m)
+                    VStack(alignment:.leading,spacing:4) {
+                        HStack {
+                            Text("Pinch meter").font(.caption.weight(.semibold))
+                            Spacer()
+                            Text("\(model.engineLabel) · \(Int((model.progress*100).rounded()))%").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         }
+                        ProgressView(value:Double(model.progress))
+                            .tint(model.state == .pinched ? .mint : (model.state == .closing ? .cyan : .white))
+                        Text(String(format:"Trigger %.2f · Reading %@%@",model.closeThreshold,model.liveMetric.map { String(format:"%.2f",$0) } ?? "--",model.liveMeters.map { String(format:" · %.1f cm",$0*100) } ?? ""))
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+                        Text(model.reason)
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.mint)
                     }
-                    .pickerStyle(.segmented)
-                    .onChange(of:model.trackerMode) { _,m in model.selectTracker(m) }
-                }
 
-                VStack(alignment:.leading,spacing:6) {
-                    Text("Aim mode").font(.caption.weight(.semibold))
-                    Picker("Aim mode",selection:$model.aimMode) {
-                        Text("Look + Pinch").tag(AimMode.gazePinch)
-                        Text("Hand Ray").tag(AimMode.handRay)
+                    VStack(alignment:.leading,spacing:4) {
+                        Text("Tracker").font(.caption.weight(.semibold))
+                        Picker("Tracker",selection:$model.trackerMode) {
+                            ForEach(TrackerMode.allCases,id:\.self) { m in
+                                Text(m.label).tag(m)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of:model.trackerMode) { _,m in model.selectTracker(m) }
                     }
-                    .pickerStyle(.segmented)
-                    .onChange(of:model.aimMode) { _,m in HandConfig.saveAimMode(m) }
-                }
 
-                VStack(alignment:.leading,spacing:6) {
-                    Text("Sensitivity").font(.caption.weight(.semibold))
-                    Picker("Sensitivity",selection:$model.preset) {
-                        Text("Easy").tag(PinchPreset.easy)
-                        Text("Balanced").tag(PinchPreset.balanced)
-                        Text("Strict").tag(PinchPreset.strict)
+                    VStack(alignment:.leading,spacing:4) {
+                        Text("Aim mode").font(.caption.weight(.semibold))
+                        Picker("Aim mode",selection:$model.aimMode) {
+                            Text("Look + Pinch").tag(AimMode.gazePinch)
+                            Text("Hand Ray").tag(AimMode.handRay)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of:model.aimMode) { _,m in HandConfig.saveAimMode(m) }
                     }
-                    .pickerStyle(.segmented)
-                    .onChange(of:model.preset) { _,p in model.selectPreset(p) }
-                }
 
-                Button { model.advanceCalibration() } label: {
-                    Text(model.calButtonTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth:.infinity, minHeight:40)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(model.calStep == 0 ? .blue : .mint)
+                    VStack(alignment:.leading,spacing:4) {
+                        Text("Sensitivity").font(.caption.weight(.semibold))
+                        Picker("Sensitivity",selection:$model.preset) {
+                            Text("Easy").tag(PinchPreset.easy)
+                            Text("Balanced").tag(PinchPreset.balanced)
+                            Text("Strict").tag(PinchPreset.strict)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of:model.preset) { _,p in model.selectPreset(p) }
+                    }
 
-                if let note = model.calNote {
-                    Text(note).font(.caption).foregroundStyle(.secondary)
+                    Button { model.advanceCalibration() } label: {
+                        Text(model.calButtonTitle)
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth:.infinity, minHeight:36)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(model.calStep == 0 ? .blue : .mint)
+
+                    if let note = model.calNote {
+                        Text(note).font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
-                Spacer()
             }
-            .frame(width:270)
+            .frame(width:255)
         }
-        .padding(18)
+        .padding(12)
         .background(Color.black.ignoresSafeArea())
         .onAppear { model.start() }
         .onDisappear { model.stop() }
@@ -242,7 +243,14 @@ struct HandSetupView: View {
                 out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
                 out.alwaysDiscardsLateVideoFrames = true
                 out.setSampleBufferDelegate(self,queue:self.queue)
-                if s.canAddOutput(out) { s.addOutput(out) }
+                if s.canAddOutput(out) {
+                    s.addOutput(out)
+                    // CRITICAL: iOS 17+ defaults videoRotationAngle to 90° (portrait 720x1280).
+                    // Match CameraPreview at 0° (native landscape right 1280x720) so skeleton locks onto the hand!
+                    if let conn = out.connection(with:.video), conn.isVideoRotationAngleSupported(0) {
+                        conn.videoRotationAngle = 0
+                    }
+                }
             }
             s.commitConfiguration()
             s.startRunning()
@@ -311,7 +319,7 @@ private struct CameraPreview: UIViewRepresentable {
     func makeUIView(context:Context) -> PreviewHost {
         let v = PreviewHost()
         v.preview.session = session
-        v.preview.videoGravity = .resizeAspectFill
+        v.preview.videoGravity = .resizeAspect
         return v
     }
     func updateUIView(_ v:PreviewHost,context:Context) {

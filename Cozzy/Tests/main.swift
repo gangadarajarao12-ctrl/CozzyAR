@@ -123,10 +123,10 @@ check(s.desk.dim > 0.95 && s.desk[w]!.size > 2.8 && len(s.desk[w]!.pose.p) > 2.3
 s.desk.cinema(w,head:s.head); s.run(1.5) { _ in [] }
 check(s.desk.dim < 0.05 && len(s.desk[w]!.pose.p-normal) < 0.01,"leaving cinema puts everything back")
 
-// Open palm (now tolerant of a missing/occluded pinky).
-s = Sim(); w = s.web(); s.run(1.2) { _ in [hand(at:V2(-0.1,0.1),gap:0.9,open:true)] }
+// Open palm (now tolerant of a missing/occluded pinky, tighter hold guard avoids accidental waves).
+s = Sim(); w = s.web(); s.run(1.35) { _ in [hand(at:V2(-0.1,0.1),gap:0.9,open:true)] }
 check(s.desk[0]!.shown && s.events.filter { $0 == .palm }.count == 1,"open palm shows the apps once")
-s.run(0.6) { _ in [] }; s.run(1.2) { _ in [hand(at:V2(-0.1,0.1),gap:0.9,open:true)] }
+s.run(0.6) { _ in [] }; s.run(1.35) { _ in [hand(at:V2(-0.1,0.1),gap:0.9,open:true)] }
 check(!s.desk[0]!.shown,"open palm again hides the apps")
 s = Sim(); w = s.web(); s.run(2) { t in [hand(at:V2(0.4*Float(sin(t*4)),0.1),gap:0.9,open:true)] }
 check(!s.events.contains(.palm),"a moving open hand is ignored")
