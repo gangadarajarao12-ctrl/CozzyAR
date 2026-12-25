@@ -19,6 +19,10 @@ struct Sim {
             actions += pad.step(t,input:make(t),head:head,steady:steady,desk:&desk,bubblesPlaying:bubblesPlaying)
         }
     }
+    mutating func stepOnce(_ input:PadInput,vrImmersive:Bool = false) {
+        t += 1.0/60
+        actions += pad.step(t,input:input,head:head,steady:true,desk:&desk,bubblesPlaying:false,vrImmersive:vrImmersive)
+    }
     mutating func place() { run(6) }
     mutating func web() -> Int {
         place(); desk.showDock(false,head:head)
@@ -384,12 +388,10 @@ check(spotsValid(testWebSpots,half:V2(0.38,0.272)) && testAppsSpot.id == "apps",
 
 // Immersive SteamVR full-FOV bypasses hidden AR window clicks/reticle while preserving Options Dock & Circle back.
 s = Sim(); w = s.web(); s.pad.aim = s.aimAt(w,V2(0,-0.02)); s.actions = []
-let vrStep1 = s.pad.step(s.t+0.02,input:PadInput(connected:true,isDualShock:true,a:true),head:s.head,steady:true,desk:&s.desk,bubblesPlaying:false,vrImmersive:true)
-s.actions += vrStep1
+s.stepOnce(PadInput(connected:true,isDualShock:true,a:true),vrImmersive:true)
 check(s.pad.reticle.alpha == 0 && !s.actions.contains { if case .click = $0 { return true }; return false },"immersive SteamVR hides reticle and blocks accidental background window clicks")
 s.actions = []
-let vrStep2 = s.pad.step(s.t+0.04,input:PadInput(connected:true,isDualShock:true,b:true),head:s.head,steady:true,desk:&s.desk,bubblesPlaying:false,vrImmersive:true)
-s.actions += vrStep2
+s.stepOnce(PadInput(connected:true,isDualShock:true,b:true),vrImmersive:true)
 check(s.actions.contains(.back),"Circle still backs out of immersive SteamVR cleanly")
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)
