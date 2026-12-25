@@ -214,6 +214,12 @@ let webBottomAngle = atan2(webWin.goal.p.y - webWin.half.y*webWin.size, -webWin.
 let keyTopAngle = atan2(keyWin.goal.p.y + keyWin.half.y*keyWin.size, -keyWin.goal.p.z)
 check(keyTopAngle < webBottomAngle - 0.01,"keyboard sits cleanly below the browser window without overlapping")
 
+var cinKey = Sim(); let ckw = cinKey.web()
+cinKey.desk.cinema(ckw,head:cinKey.head)
+let ckb = cinKey.desk.openKeyboard(under:ckw,half:V2(0.27,0.158),spots:[],head:cinKey.head)
+let ckbDist = len(cinKey.desk[ckb]!.goal.p-cinKey.head.p)
+check(ckbDist < 1.0,"keyboard stays within readable reach in cinema mode (\(ckbDist))")
+
 var fovSim = Sim(); fovSim.place(); fovSim.desk.showDock(false,head:fovSim.head)
 _ = fovSim.desk.open(.bubbles,half:V2(0.25,0.15),spots:[],head:fovSim.head)!
 let sideId = fovSim.desk.open(.memory,half:V2(0.25,0.20),spots:[],head:fovSim.head)!

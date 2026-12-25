@@ -284,8 +284,15 @@ struct Desk {
         var w = Win(id:next,kind:.keyboard,half:half,spots:spots,view:nil)
         let target = self[id]
         let t = target?.goal ?? Pose.facing(head,at:head.p+head.forward)
-        let drop = (target.map { $0.half.y*$0.size } ?? 0.25) + half.y + 0.045
-        w.goal = Pose.facing(head,at:t.p-t.y*drop+t.z*0.14)
+        let pos:V3
+        if target?.cinema != nil {
+            // Keep the keyboard within readable reach in front of a giant cinema screen.
+            pos = head.p+unit(unit(t.p-head.p)-t.y*0.42)*0.86
+        } else {
+            let drop = (target.map { $0.half.y*$0.size } ?? 0.25) + half.y + 0.045
+            pos = t.p-t.y*drop+t.z*0.14
+        }
+        w.goal = Pose.facing(head,at:pos)
         w.pose = w.goal
         next += 1
         wins.append(w)
