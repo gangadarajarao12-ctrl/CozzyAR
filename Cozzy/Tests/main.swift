@@ -348,10 +348,10 @@ check(s.actions.contains { if case .webDragBegan(let id,_) = $0 { return id == w
 
 // Gimbal-lock-free 360 head look delta (turning head right = +yaw rad, looking up = +pitch rad).
 let h0 = Pose()
-let yawRight = Pose(x:unit(V3(cos(0.35),0,-sin(0.35))),y:V3(0,1,0),z:unit(V3(sin(0.35),0,cos(0.35))),p:V3(0,0,0))
+var yawRight = Pose.facing(h0,at:h0.toward(0.35,0)); yawRight.p = V3(0,0,0)
 let deltaRight = headLookDelta(from:h0,to:yawRight)
 check(abs(deltaRight.x - 0.35) < 0.01 && abs(deltaRight.y) < 0.01,"headLookDelta measures clean right yaw turn (\(deltaRight.x))")
-let pitchUp = Pose(x:V3(1,0,0),y:unit(V3(0,cos(0.25),sin(0.25))),z:unit(V3(0,-sin(0.25),cos(0.25))),p:V3(0,0,0))
+var pitchUp = Pose.facing(h0,at:h0.toward(0,0.25)); pitchUp.p = V3(0,0,0)
 let deltaUp = headLookDelta(from:h0,to:pitchUp)
 check(abs(deltaUp.y - 0.25) < 0.01 && abs(deltaUp.x) < 0.01,"headLookDelta measures clean up pitch turn (\(deltaUp.y))")
 
@@ -384,10 +384,12 @@ check(spotsValid(testWebSpots,half:V2(0.38,0.272)) && testAppsSpot.id == "apps",
 
 // Immersive SteamVR full-FOV bypasses hidden AR window clicks/reticle while preserving Options Dock & Circle back.
 s = Sim(); w = s.web(); s.pad.aim = s.aimAt(w,V2(0,-0.02)); s.actions = []
-s.actions += s.pad.step(s.t+0.02,input:PadInput(connected:true,isDualShock:true,a:true),head:s.head,steady:true,desk:&s.desk,bubblesPlaying:false,vrImmersive:true)
+let vrStep1 = s.pad.step(s.t+0.02,input:PadInput(connected:true,isDualShock:true,a:true),head:s.head,steady:true,desk:&s.desk,bubblesPlaying:false,vrImmersive:true)
+s.actions += vrStep1
 check(s.pad.reticle.alpha == 0 && !s.actions.contains { if case .click = $0 { return true }; return false },"immersive SteamVR hides reticle and blocks accidental background window clicks")
 s.actions = []
-s.actions += s.pad.step(s.t+0.04,input:PadInput(connected:true,isDualShock:true,b:true),head:s.head,steady:true,desk:&s.desk,bubblesPlaying:false,vrImmersive:true)
+let vrStep2 = s.pad.step(s.t+0.04,input:PadInput(connected:true,isDualShock:true,b:true),head:s.head,steady:true,desk:&s.desk,bubblesPlaying:false,vrImmersive:true)
+s.actions += vrStep2
 check(s.actions.contains(.back),"Circle still backs out of immersive SteamVR cleanly")
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)
