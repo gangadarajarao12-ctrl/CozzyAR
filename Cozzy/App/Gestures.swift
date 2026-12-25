@@ -25,6 +25,13 @@ enum PinchPreset: String, CaseIterable {
     }
 }
 
+/// Hand aiming style: Apple Vision Pro-style Look + Pinch (head gaze + casual hand pinch),
+/// or Meta Quest-style Hand Ray (aim directly with your pointing hand).
+enum AimMode: String, CaseIterable {
+    case gazePinch
+    case handRay
+    var label: String { self == .gazePinch ? "Look + Pinch" : "Hand Ray" }
+}
 /// High-level state of one hand, exposed directly to the renderer and Hand Setup calibration screen.
 enum GestureState: String, Equatable {
     case absent, hover, closing, pinched, openPalm
@@ -123,6 +130,10 @@ struct HandObservation {
         let s = palmScale
         guard s > 0.025 else { return false }
         if let pm = pinchMetric, pm.value < 0.56 { return false }
+        // Require thumb clearly spread from the palm so relaxed hanging hands never trigger Dock.
+        if let tTip = pos(Joint.thumbTip, minConf: 0.28),
+           let mBase = pos(Joint.middleBase, minConf: 0.28),
+           len(tTip - mBase) < s * 0.52 { return false }
         var extended = 0
         for base in [5, 9, 13, 17] {
             guard let knuckle = pos(base, minConf: 0.25),
@@ -297,6 +308,7 @@ struct TrackedHand {
     private(set) var openPalm = false
     private(set) var pinch: PinchMachine
     private(set) var lockedAim: V3?
+    private var rayFilter = AdaptiveFilter(minCutoff: 0.90, beta: 10.0)
     private var trail: [(Double, V3)] = []
     var pendingEvent: PinchMachine.Event = .none
 
@@ -356,9 +368,11 @@ struct TrackedHand {
         let wasLocking = pinch.isLockingAim
         pendingEvent = pinch.step(obs.pinchMetric, at: t)
 
-        // Update stable aim trail only when index tip is genuinely observed.
+        // Update stabilized aim trail only when index tip is genuinely observed.
         if t - ok[Joint.indexTip] < 0.22 && confs[Joint.indexTip] >= 0.28 {
-            let aimNow = rawPointer(t)
+            let unsmoothed = rawPointer(t)
+            rayFilter.add(unsmoothed, at: t, confidence: confs[Joint.indexTip])
+            let aimNow = unit(rayFilter.value)
             trail.append((t, aimNow))
             if trail.count > 14 { trail.removeFirst() }
             // Pre-pinch aim lock: freeze target the instant fingers start closing.
@@ -393,13 +407,16 @@ struct TrackedHand {
         if !pinch.closed, let locked = lockedAim, pinch.progress >= 0.30 {
             return locked
         }
+        if rayFilter.time >= 0, t - rayFilter.time < 0.25 {
+            return unit(rayFilter.at(t))
+        }
         return rawPointer(t)
     }
 
     /// Click origin captured before closing-finger pull shifted the tip.
     func clickAim(at t: Double) -> V3 {
         if let locked = lockedAim { return locked }
-        return trail.last(where: { $0.0 <= t - 0.08 })?.1 ?? trail.first?.1 ?? rawPointer(t)
+        return trail.last(where: { $0.0 <= t - 0.08 })?.1 ?? trail.first?.1 ?? pointer(t)
     }
 
     /// World-space direction halfway between thumb tip and index tip (for the live pinch ring).

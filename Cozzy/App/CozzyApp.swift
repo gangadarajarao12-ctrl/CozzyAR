@@ -32,6 +32,7 @@ struct Home: View {
     @State private var blocked = false
     @State private var signing = false
     @State private var handSetup = false
+    @State private var aimMode:AimMode = HandConfig.aimMode()
     @State private var report = Report.shared.last
     private var version:String {
         let i = Bundle.main.infoDictionary
@@ -49,6 +50,14 @@ struct Home: View {
                 Text("Your real room, with windows you control by hand.").font(.title3).foregroundStyle(.secondary)
                 Text(version).font(.footnote).foregroundStyle(.tertiary)
                 Text(lensSummary).font(.caption).foregroundStyle(.secondary)
+                Picker("Aim mode",selection:$aimMode) {
+                    Text("Look + Pinch").tag(AimMode.gazePinch)
+                    Text("Hand Ray").tag(AimMode.handRay)
+                }
+                .pickerStyle(.segmented)
+                .frame(width:240)
+                .onChange(of:aimMode) { _,m in HandConfig.saveAimMode(m) }
+                .padding(.top,4)
                 Button { begin() } label: {
                     Text("Start").font(.title2.weight(.semibold)).frame(width:200,height:58)
                 }
@@ -75,7 +84,7 @@ struct Home: View {
         }
         .padding(24)
         .sheet(isPresented:$signing) { SignIn() }
-        .fullScreenCover(isPresented:$handSetup) { HandSetupView() }
+        .fullScreenCover(isPresented:$handSetup,onDismiss:{ aimMode = HandConfig.aimMode() }) { HandSetupView() }
     }
     private func openHands() {
         Task { @MainActor in

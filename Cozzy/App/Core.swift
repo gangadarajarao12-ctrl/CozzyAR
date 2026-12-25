@@ -150,6 +150,7 @@ struct Desk {
     private(set) var palm:Float = 0, palmHand = 0
     private(set) var dim:Float = 0
     var dimGoal:Float = 0
+    var aimMode:AimMode = .handRay
 
     private var next = 1, started = -1.0, last = -1.0, calm = 0.0, look = V3(0,0,-1)
     private var grab:Grab?, resize:(hand:Int,spread:Float,size:Float)?
@@ -280,11 +281,13 @@ struct Desk {
             let h = hands[i], change = h.pendingEvent
             hands[i].pendingEvent = .none
             if change == .began {
-                guard h.canPoint(t) || h.lockedAim != nil else { continue }
-                let ray = h.clickAim(at:t)
+                let useGaze = aimMode == .gazePinch
+                guard useGaze || h.canPoint(t) || h.lockedAim != nil else { continue }
+                let ray = useGaze ? head.forward : h.clickAim(at:t)
                 if let g = grab {
                     // A second hand on the same window resizes it.
-                    if g.hand != i, let (k,_,_) = best(head.p,ray), wins[k].id == g.id, wins[k].kind != .launcher {
+                    let secondHit = useGaze ? (wins.indices.first(where:{ wins[$0].id == g.id && wins[$0].shown && wins[$0].kind != .launcher })) : best(head.p,ray).flatMap { wins[$0.0].id == g.id && wins[$0.0].kind != .launcher ? $0.0 : nil }
+                    if g.hand != i, let k = secondHit {
                         resize = (i,max(0.05,len(h.pointer(t)-hands[g.hand].pointer(t))),wins[k].sizeGoal)
                         if g.mode == .scrolling { events.append(.dragEnded(g.id,wins[k].inView(g.last))) }
                         grab?.mode = .moving
@@ -292,7 +295,8 @@ struct Desk {
                 } else if let (k,p,part) = best(head.p,ray), !following || !wins[0].shown || wins[k].kind == .launcher {
                     let w = wins[k]
                     let spot = w.pose.p+(w.pose.x*p.x+w.pose.y*p.y)*w.size
-                    var g = Grab(hand:i,id:w.id,part:part,origin:ray,shift:ray-h.pointer(t),grip:p,reach:len(spot-head.p),handReach:h.depth,last:p)
+                    let handRay = h.canPoint(t) ? h.pointer(t) : head.forward
+                    var g = Grab(hand:i,id:w.id,part:part,origin:ray,shift:ray-handRay,grip:p,reach:len(spot-head.p),handReach:h.depth,last:p)
                     if (part == .bar || part == .glass), !following { g.mode = .moving; events.append(.grabbed(w.id)) }
                     grab = g
                 } else if !following { events.append(.air(ray)) }
@@ -330,14 +334,26 @@ struct Desk {
             }
         }
 
-        // Pointing with magnetic button assist, live pinch charge, and direct fingertip touch.
+        // Pointing with Vision Pro Look + Pinch OR Meta Quest Hand Ray, magnetic snap, and direct touch.
         var over = -1, overBar = false, overSpot = -1, overCharge:Float = 0
+        var overGazeOnly = false
+        if aimMode == .gazePinch, grab == nil, let (k,p,part) = best(head.p,head.forward) {
+            let activeHand = hands.first(where:{ $0.alive(t) })
+            over = k; overBar = part == .bar; overCharge = activeHand?.pinch.progress ?? 0
+            overGazeOnly = activeHand == nil
+            var targetP = p
+            if case .spot(let s) = part {
+                overSpot = s
+                if let snapped = snapToSpot(p,spots:wins[k].spots,margin:0.012), snapped.spot == s { targetP = snapped.point }
+            }
+            wins[k].cursor = wins[k].cursorOn < 0.05 ? targetP : mix(wins[k].cursor,targetP,ease(34,dt))
+        }
         for i in hands.indices where hands[i].canPoint(t) && (grab == nil || grab?.hand == i) {
             let h = hands[i]
-            let ray = grab?.hand == i ? unit(h.pointer(t)+(grab?.shift ?? V3(0,0,0))) : h.pointer(t)
+            let ray = grab?.hand == i ? unit(h.pointer(t)+(grab?.shift ?? V3(0,0,0))) : (aimMode == .gazePinch ? head.forward : h.pointer(t))
             guard let (k,p,part) = best(head.p,ray), grab == nil || wins[k].id == grab?.id else { continue }
-            if over < 0 {
-                over = k; overBar = part == .bar; overCharge = h.pinch.progress
+            if over < 0 || grab?.hand == i {
+                over = k; overBar = part == .bar; overCharge = h.pinch.progress; overGazeOnly = false
                 var targetP = p
                 if case .spot(let s) = part {
                     overSpot = s
@@ -394,7 +410,7 @@ struct Desk {
             go(&wins[i].press,(waiting && wins[i].hover > 0.2) || (touched == wins[i].id && t-touchedAt < 0.14) ? 1 : 0,28)
             go(&wins[i].bar,(i == over && overBar) || moving ? 1 : 0,14)
             go(&wins[i].held,moving ? 1 : 0,12)
-            go(&wins[i].cursorOn,i == over ? 1 : 0,18)
+            go(&wins[i].cursorOn,i == over ? (overGazeOnly ? 0.42 : 1) : 0,18)
             go(&wins[i].cursorCharge,i == over ? overCharge : 0,26)
         }
         go(&dim,dimGoal,4)

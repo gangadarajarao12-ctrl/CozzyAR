@@ -285,4 +285,24 @@ _ = combo.shoot(V3(0,0,0),cb0,at:1.0)
 _ = combo.shoot(V3(0,0,0),cb1,at:2.2)
 check(combo.streak == 2 && combo.bestStreak == 2,"rapid bubble pops build a combo streak")
 
+// Vision Pro Look + Pinch mode: head aims at button "b" while hand pinches far off to the side.
+var gazeSim = Sim()
+gazeSim.desk.aimMode = .gazePinch
+gazeSim.place()
+let aimDir = unit(V3(0.15,0.05,-0.95))
+let aimX = unit(cross(V3(0,1,0), -aimDir))
+let aimY = cross(-aimDir, aimX)
+gazeSim.head = Pose(x:aimX,y:aimY,z:-aimDir,p:V3(0,0,0))
+gazeSim.events = []
+let offHand = V2(-0.35,-0.30)
+gazeSim.run(0.35) { _ in [hand(at:offHand,gap:0.95)] }
+gazeSim.run(0.25) { _ in [hand(at:offHand,gap:0.12)] }
+gazeSim.run(0.30) { _ in [hand(at:offHand,gap:0.95)] }
+check(gazeSim.events == [.tap(0,"b")],"Look + Pinch clicks the looked-at button even when hand pinches low/off-axis")
+
+// Relaxed hand with thumb tucked close to palm must not trigger Open Palm.
+var tucked = hand(at:V2(0,0),gap:0.9,open:true)
+tucked.samples[Joint.thumbTip] = tucked.samples[Joint.middleBase]
+check(!tucked.isOpenPalm,"tucked thumb stops relaxed hand from falsely triggering open palm")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

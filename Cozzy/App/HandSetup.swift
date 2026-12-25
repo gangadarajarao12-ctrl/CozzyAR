@@ -6,6 +6,14 @@ import Vision
 enum HandConfig {
     static let presetKey = "cozzy.hand.preset"
     static let closeKey = "cozzy.hand.closeThreshold"
+    static let aimKey = "cozzy.hand.aimMode"
+    static func aimMode() -> AimMode {
+        if let raw = UserDefaults.standard.string(forKey:aimKey), let m = AimMode(rawValue:raw) { return m }
+        return .gazePinch
+    }
+    static func saveAimMode(_ m:AimMode) {
+        UserDefaults.standard.set(m.rawValue,forKey:aimKey)
+    }
     static func preset() -> PinchPreset {
         if let raw = UserDefaults.standard.string(forKey:presetKey), let p = PinchPreset(rawValue:raw) { return p }
         return .balanced
@@ -77,6 +85,16 @@ struct HandSetupView: View {
                 }
 
                 VStack(alignment:.leading,spacing:6) {
+                    Text("Aim mode").font(.caption.weight(.semibold))
+                    Picker("Aim mode",selection:$model.aimMode) {
+                        Text("Look + Pinch").tag(AimMode.gazePinch)
+                        Text("Hand Ray").tag(AimMode.handRay)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of:model.aimMode) { _,m in HandConfig.saveAimMode(m) }
+                }
+
+                VStack(alignment:.leading,spacing:6) {
                     Text("Sensitivity").font(.caption.weight(.semibold))
                     Picker("Sensitivity",selection:$model.preset) {
                         Text("Easy").tag(PinchPreset.easy)
@@ -117,6 +135,7 @@ struct HandSetupView: View {
     @Published var state:GestureState = .absent
     @Published var clicks = 0
     @Published var preset:PinchPreset = HandConfig.preset()
+    @Published var aimMode:AimMode = HandConfig.aimMode()
     @Published var closeThreshold:Float = HandConfig.closeThreshold()
     @Published var liveMetric:Float?
     @Published var calStep = 0

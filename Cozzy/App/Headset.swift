@@ -38,6 +38,8 @@ import SwiftUI
     private var lastHoverID = -1, lastHoverSpot = -1
     private var clockText = "", clockAt = -100.0
     private let clockFmt:DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm a"; return f }()
+    // Smooth scroll inertia (Meta Quest / iOS feel).
+    private var scrollVel = V2(0,0), scrollWinID = -1, scrollAt = -10.0
 
     init(mode:Mode) {
         self.mode = mode
@@ -46,6 +48,7 @@ import SwiftUI
         closeThreshold = HandConfig.closeThreshold()
         releaseGap = preset.releaseGap
         hands = HandGestureEngine(closeThreshold:closeThreshold,releaseGap:releaseGap)
+        desk.aimMode = HandConfig.aimMode()
         super.init()
         ar.delegate = self
         ar.delegateQueue = arQueue
@@ -208,6 +211,7 @@ import SwiftUI
         if bubbles.step(now,head:head,tips:tips) > 0 { pop() }
         memory.step(now)
         stepController(now)
+        stepMomentum(now)
         streamPC(now)
 
         Report.shared.doing("text")
@@ -329,10 +333,16 @@ import SwiftUI
             if web.has(id) { if web.live == id { web.click(id,p) } else { web.activate(id) } }
             else if desk[id]?.kind == .pc { pc.command(pcRight ? "right" : "click",at:p); pcRight = false }
         case .dragBegan(let id,let p):
+            scrollVel = V2(0,0); scrollWinID = -1
             if web.has(id) { web.activate(id) } else if desk[id]?.kind == .pc { pcHolding = true; pcHoldAt = p; pcHoldSent = now; pc.command("hold",at:p) }
         case .drag(let id,let p,let d):
-            if web.live == id { web.scroll(id,p,d) } else if desk[id]?.kind == .pc { pcHoldAt = p; pcHoldSent = now; pc.command("move",at:p) }
-        case .dragEnded(let id,let p): if desk[id]?.kind == .pc { pcHolding = false; pc.command("release",at:p) }
+            if web.live == id {
+                web.scroll(id,p,d)
+                scrollVel = mix(scrollVel,d*0.85,0.5); scrollWinID = id; scrollAt = now
+            } else if desk[id]?.kind == .pc { pcHoldAt = p; pcHoldSent = now; pc.command("move",at:p) }
+        case .dragEnded(let id,let p):
+            if desk[id]?.kind == .pc { pcHolding = false; pc.command("release",at:p) }
+            else if web.live == id, len(scrollVel) > 0.008 { scrollWinID = id; scrollAt = now }
         }
     }
     private func tap(_ id:Int,_ spot:String,_ now:Double) {
@@ -445,6 +455,16 @@ import SwiftUI
             } catch { self.pcStatus = error.localizedDescription }
         }
     }
+    private func stepMomentum(_ now:Double) {
+        guard scrollWinID >= 0, web.live == scrollWinID else { scrollVel = V2(0,0); return }
+        let dt = now-scrollAt
+        guard dt >= 0.016 else { return }
+        scrollAt = now
+        let decay = Float(exp(-6.0*min(0.1,dt)))
+        scrollVel *= decay
+        if len(scrollVel) < 0.003 { scrollVel = V2(0,0); scrollWinID = -1; return }
+        web.scroll(scrollWinID,V2(0.5,0.5),scrollVel)
+    }
     private func streamPC(_ now:Double) {
         guard pcOn else { return }
         if pc.vr { pc.sendPose(head,origin:pcOrigin) }
@@ -462,16 +482,17 @@ import SwiftUI
     }
     private func hint(_ now:Double,tracking:String,steady:Bool) -> String {
         let active = hands.slots.first { $0.alive(now) }
+        let style = desk.aimMode == .gazePinch ? "Look + Pinch" : "Hand Ray"
         var next:String
         if let active {
             switch active.gestureState {
             case .pinched: next = "Pinched · Release to click or move to scroll"
             case .closing: next = "Closing pinch · Keep steady"
             case .openPalm: next = "Hold palm still for apps"
-            default: next = desk.following ? "Point & pinch an app to open it" : "Hand ready · Pinch to click"
+            default: next = "\(style) · Pinch to click"
             }
         } else {
-            next = desk.following ? "Look ahead or raise your hand" : "Hold your hand in front of the camera"
+            next = desk.following ? "\(style) · Raise hand to pick an app" : "Hold hand in view (\(style))"
         }
         if now-lastPicture > 1.5 && mode == .live { next = "Waiting for the camera" }
         else if !steady && mode == .live { next = tracking == "too dark or plain" ? "Turn on a light or look around" : "Look around slowly" }
