@@ -141,16 +141,16 @@ private final class KeptTextures: @unchecked Sendable {
         e.setRenderPipelineState(draw)
         u.mood.z = Float(sheets.count); u.mood.w = Float(orbs.count)
         var bytes = Data(bytes:&u,count:MemoryLayout<Uniforms>.stride)
-        var panels = sheets.map(\.data)+Array(repeating:PanelData(),count:max(0,10-sheets.count))
+        var panels = sheets.map(\.data)+Array(repeating:PanelData(),count:max(0,12-sheets.count))
         var balls = orbs+Array(repeating:OrbData(),count:max(0,8-orbs.count))
-        bytes.append(Data(bytes:&panels,count:MemoryLayout<PanelData>.stride*10))
+        bytes.append(Data(bytes:&panels,count:MemoryLayout<PanelData>.stride*12))
         bytes.append(Data(bytes:&balls,count:MemoryLayout<OrbData>.stride*8))
         bytes.withUnsafeBytes { e.setFragmentBytes($0.baseAddress!,length:$0.count,index:0) }
         e.setFragmentTexture(y ?? empty,index:0); e.setFragmentTexture(c ?? empty,index:1)
         e.setFragmentTexture(small[0],index:2)
-        for i in 0..<10 {
-            e.setFragmentTexture((i < sheets.count ? sheets[i].label : nil) ?? empty,index:6+i)
-            e.setFragmentTexture((i < sheets.count ? sheets[i].media : nil) ?? empty,index:16+i)
+        for i in 0..<12 {
+            e.setFragmentTexture((i < sheets.count ? sheets[i].label : nil) ?? empty,index:3+i)
+            e.setFragmentTexture((i < sheets.count ? sheets[i].media : nil) ?? empty,index:15+i)
         }
         e.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         e.endEncoding()

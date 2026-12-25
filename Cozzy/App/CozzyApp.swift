@@ -89,8 +89,8 @@ struct Home: View {
                     step("checkmark.circle.fill","✕, Touchpad click, or R2 selects; hold grab bar to move windows.")
                     step("arrow.up.and.down","2-Finger Touchpad or R-Stick scrolls at cursor, or sets window depth.")
                     step("plus.magnifyingglass","L1 / R1 resizes windows · D-pad hops buttons or quick-scrolls.")
-                    step("gamecontroller.fill","○ Back · □ Play/Pause · △ Recenter · L2 Precision / PC Right-Click.")
-                    step("ellipsis.circle.fill","Options toggles Dock · Share dims room · Hold either to Exit.")
+                    step("gamecontroller.fill","○ Back · □ Play/Pause · △ Recenter · + Adds unlimited Desktop tabs.")
+                    step("ellipsis.circle.fill","Options Dock · Share Dim · Hold Share+Options (0.8s) = PC Gamepad Mode.")
 
                     HStack(spacing:16) {
                         Button("Sign in to websites") { signing = true }
@@ -173,12 +173,12 @@ struct HeadsetScreen: View {
 /// An ordinary touch browser. Sign-ins made here are kept for the headset, only on this iPhone.
 struct SignIn: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var place = "https://m.youtube.com/"
+    @State private var place = "https://www.youtube.com/"
     var body: some View {
         VStack(spacing:0) {
             HStack(spacing:14) {
                 Picker("Website",selection:$place) {
-                    Text("YouTube").tag("https://m.youtube.com/"); Text("Crunchyroll").tag("https://www.crunchyroll.com/")
+                    Text("YouTube").tag("https://www.youtube.com/"); Text("Crunchyroll").tag("https://www.crunchyroll.com/")
                     Text("JioHotstar").tag("https://www.hotstar.com/in"); Text("Netflix").tag("https://www.netflix.com/"); Text("Prime").tag("https://www.primevideo.com/")
                 }.pickerStyle(.segmented)
                 Button("Done") { dismiss() }.fontWeight(.semibold)
@@ -189,8 +189,19 @@ struct SignIn: View {
     struct Page: UIViewRepresentable {
         let address:String
         func makeCoordinator() -> Box { Box() }
-        final class Box { var last = "" }
-        func makeUIView(context:Context) -> WKWebView { WKWebView(frame:.zero,configuration:Web.configuration()) }
+        final class Box: NSObject, WKNavigationDelegate {
+            var last = ""
+            func webView(_ v:WKWebView,decidePolicyFor a:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
+                guard let url = a.request.url, let safe = inAppURL(url,desktop:true) else { decisionHandler(.cancel); return }
+                if safe != url && a.targetFrame?.isMainFrame != false { v.load(URLRequest(url:safe)); decisionHandler(.cancel); return }
+                decisionHandler(WKNavigationActionPolicy(rawValue:WKNavigationActionPolicy.allow.rawValue+2) ?? .allow)
+            }
+        }
+        func makeUIView(context:Context) -> WKWebView {
+            let v = WKWebView(frame:.zero,configuration:Web.configuration(desktop:true))
+            v.navigationDelegate = context.coordinator
+            return v
+        }
         func updateUIView(_ v:WKWebView,context:Context) {
             guard context.coordinator.last != address, let u = URL(string:address) else { return }
             context.coordinator.last = address; v.load(URLRequest(url:u))

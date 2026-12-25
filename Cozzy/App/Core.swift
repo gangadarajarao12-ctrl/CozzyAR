@@ -87,6 +87,116 @@ func nextMood(_ current:Float) -> Float {
     return 0
 }
 
+/// A browser tab inside a spatial web window.
+struct TabItem: Equatable {
+    let id:Int
+    var title:String
+    var desktop:Bool = true
+    var muted:Bool = false
+    var canGoBack:Bool = false
+}
+
+/// Manages an unlimited strip of tabs per window with a clean sliding visible slice for XR chrome.
+struct TabDeck: Equatable {
+    private(set) var items:[TabItem]
+    private(set) var activeID:Int
+    private(set) var windowStart:Int = 0
+    private var nextID:Int
+
+    init(firstTitle:String = "Home",desktop:Bool = true) {
+        items = [TabItem(id:1,title:firstTitle,desktop:desktop)]
+        activeID = 1
+        nextID = 2
+    }
+    var count:Int { items.count }
+    var activeIndex:Int { items.firstIndex { $0.id == activeID } ?? 0 }
+    var current:TabItem? { items.indices.contains(activeIndex) ? items[activeIndex] : nil }
+    var hasPrevScroll:Bool { windowStart > 0 }
+    var hasNextScroll:Bool { windowStart + 3 < items.count }
+
+    private mutating func clampWindow(maxVisible:Int = 3) {
+        let maxStart = max(0,items.count - maxVisible)
+        windowStart = min(maxStart,max(0,windowStart))
+    }
+    private mutating func ensureActiveVisible(maxVisible:Int = 3) {
+        let idx = activeIndex
+        if idx < windowStart { windowStart = idx }
+        else if idx >= windowStart + maxVisible { windowStart = idx - maxVisible + 1 }
+        clampWindow(maxVisible:maxVisible)
+    }
+
+    mutating func add(title:String = "New Tab",desktop:Bool = true,maxVisible:Int = 3) -> Int {
+        let id = nextID
+        nextID += 1
+        items.append(TabItem(id:id,title:title,desktop:desktop))
+        activeID = id
+        ensureActiveVisible(maxVisible:maxVisible)
+        return id
+    }
+    @discardableResult
+    mutating func select(id:Int,maxVisible:Int = 3) -> Bool {
+        guard items.contains(where:{ $0.id == id }) else { return false }
+        activeID = id
+        ensureActiveVisible(maxVisible:maxVisible)
+        return true
+    }
+    mutating func select(slot:Int,maxVisible:Int = 3) -> Int? {
+        let idx = windowStart + slot
+        guard items.indices.contains(idx) else { return nil }
+        activeID = items[idx].id
+        return activeID
+    }
+    mutating func stepVisible(_ delta:Int,maxVisible:Int = 3) {
+        if items.count > maxVisible {
+            let nextStart = windowStart + delta
+            if nextStart >= 0 && nextStart <= items.count - maxVisible {
+                windowStart = nextStart
+                return
+            }
+        }
+        guard items.count > 1 else { return }
+        let idx = (activeIndex + delta + items.count) % items.count
+        activeID = items[idx].id
+        ensureActiveVisible(maxVisible:maxVisible)
+    }
+    mutating func update(_ id:Int,_ edit:(inout TabItem)->Void) {
+        if let i = items.firstIndex(where:{ $0.id == id }) { edit(&items[i]) }
+    }
+    mutating func closeActive(maxVisible:Int = 3) -> (closed:Int,next:Int?)? {
+        guard let cur = current else { return nil }
+        let oldIdx = activeIndex
+        items.remove(at:oldIdx)
+        if items.isEmpty { return (cur.id,nil) }
+        let nextIdx = min(oldIdx,items.count - 1)
+        activeID = items[nextIdx].id
+        ensureActiveVisible(maxVisible:maxVisible)
+        return (cur.id,activeID)
+    }
+    func visible(maxVisible:Int = 3) -> [(slot:Int,tab:TabItem,active:Bool)] {
+        let end = min(items.count,windowStart + maxVisible)
+        guard windowStart < end else { return [] }
+        return (windowStart..<end).enumerated().map { slot, idx in
+            let t = items[idx]
+            return (slot,t,t.id == activeID)
+        }
+    }
+}
+
+/// Keeps multiple side-by-side live web views up to `maxLive` so opening many tabs never causes iOS RAM termination.
+func liveWebPool(recent:[Int],openWebIDs:[Int],maxLive:Int = 6) -> Set<Int> {
+    var out:[Int] = []
+    let openSet = Set(openWebIDs)
+    for id in recent where openSet.contains(id) && !out.contains(id) {
+        out.append(id)
+        if out.count >= maxLive { return Set(out) }
+    }
+    for id in openWebIDs.reversed() where !out.contains(id) {
+        out.append(id)
+        if out.count >= maxLive { break }
+    }
+    return Set(out)
+}
+
 /// A button, in metres from the middle of its window.
 struct Spot { var id:String, c:V2, h:V2 }
 struct Area { var c:V2, h:V2 }
@@ -102,6 +212,7 @@ struct Win {
     var hover:Float = 0, press:Float = 0, bar:Float = 0, held:Float = 0, lit = 0
     var cursor = V2(0,0), cursorOn:Float = 0, cursorCharge:Float = 0
     var cinema:(pose:Pose,size:Float)?
+    var tabs:TabDeck?
     var barAt:V2 { V2(0,-half.y-0.032) }
     static let barHalf = V2(0.075,0.008)
 
@@ -142,7 +253,7 @@ func snapToSpot(_ point:V2,spots:[Spot],margin:Float) -> (spot:Int,point:V2)? {
 
 /// Every spatial window in the room, plus Vision Pro layout, cinema, and smooth animation state.
 struct Desk {
-    static let limit = 8, dockID = 0
+    static let limit = 10, dockID = 0
     private(set) var wins:[Win]
     private(set) var following = true
     private(set) var dim:Float = 0
@@ -156,11 +267,15 @@ struct Desk {
     mutating func change(_ id:Int,_ f:(inout Win)->Void) { if let i = index(id) { f(&wins[i]) } }
     var apps:[Win] { wins.filter { $0.shown && $0.kind != .launcher && $0.kind != .keyboard } }
 
-    static let places:[(Float,Float)] = [(0,0),(-0.62,0),(0.62,0),(0,0.52),(-0.62,0.52),(0.62,0.52),(-1.24,0),(1.24,0)]
+    static let places:[(Float,Float)] = [
+        (0,0),(-0.64,0),(0.64,0),(0,0.48),(-0.64,0.48),(0.64,0.48),
+        (-1.26,0),(1.26,0),(-1.26,0.48),(1.26,0.48)
+    ]
     /// Opens in the first free place around the viewer.
     mutating func open(_ kind:Kind,half:V2,spots:[Spot],view:Area? = nil,head:Pose) -> Int? {
         guard apps.count < Desk.limit else { return nil }
         var w = Win(id:next,kind:kind,half:half,spots:spots,view:view)
+        if kind == .web { w.tabs = TabDeck(firstTitle:"Loading",desktop:true) }
         let used = apps.map { unit($0.goal.p-head.p) }
         let d = Desk.places.map { head.toward($0.0,$0.1) }.first { d in used.allSatisfy { len($0-d) > 0.5 } } ?? head.forward
         w.goal = Pose.facing(head,at:head.p+d*1.1)
@@ -380,15 +495,48 @@ func homography(_ from:[V2],_ to:[V2]) -> [Double]? {
     return (0..<8).map { m[$0][8]/m[$0][$0] }+[1]
 }
 
+/// Converts external-app links (youtube://, intent://, mobile m.youtube in desktop mode) into safe in-app web URLs.
+func inAppURL(_ url:URL,desktop:Bool) -> URL? {
+    let scheme = url.scheme?.lowercased() ?? ""
+    if ["about","blob","data"].contains(scheme) { return url }
+    if scheme == "youtube" || scheme == "vnd.youtube" {
+        var comps = URLComponents(url:url,resolvingAgainstBaseURL:false) ?? URLComponents()
+        comps.scheme = "https"
+        comps.host = desktop ? "www.youtube.com" : "m.youtube.com"
+        return comps.url ?? URL(string:desktop ? "https://www.youtube.com/" : "https://m.youtube.com/")
+    }
+    if scheme == "intent" {
+        let s = url.absoluteString
+        let body = s.dropFirst("intent://".count)
+        let beforeFragment = String(body.split(separator:"#",maxSplits:1).first ?? "")
+        if !beforeFragment.isEmpty, let u = URL(string:"https://"+beforeFragment), u.host != nil {
+            return inAppURL(u,desktop:desktop)
+        }
+        return nil
+    }
+    guard scheme == "https" || scheme == "http" else { return nil }
+    if desktop, let host = url.host?.lowercased(), host == "m.youtube.com" {
+        var comps = URLComponents(url:url,resolvingAgainstBaseURL:false)
+        comps?.host = "www.youtube.com"
+        if let u = comps?.url { return u }
+    } else if !desktop, let host = url.host?.lowercased(), host == "www.youtube.com" {
+        var comps = URLComponents(url:url,resolvingAgainstBaseURL:false)
+        comps?.host = "m.youtube.com"
+        if let u = comps?.url { return u }
+    }
+    return url
+}
+
 /// Turns typed words into a safe web address or a search.
-func destination(_ typed:String,youtube:Bool) -> URL? {
+func destination(_ typed:String,youtube:Bool,desktop:Bool = true) -> URL? {
     let t = typed.trimmingCharacters(in:.whitespaces)
     guard !t.isEmpty else { return nil }
     if !t.contains(" "), t.contains("."), !t.hasPrefix("."), !t.hasSuffix(".") {
         let bare = t.replacingOccurrences(of:"https://",with:"").replacingOccurrences(of:"http://",with:"")
-        if let u = URL(string:"https://"+bare), u.host != nil { return u }
+        if let u = URL(string:"https://"+bare), u.host != nil { return inAppURL(u,desktop:desktop) }
     }
-    var c = URLComponents(string:youtube ? "https://m.youtube.com/results" : "https://duckduckgo.com/")!
+    let ytHost = desktop ? "www.youtube.com" : "m.youtube.com"
+    var c = URLComponents(string:youtube ? "https://\(ytHost)/results" : "https://duckduckgo.com/")!
     c.queryItems = [URLQueryItem(name:youtube ? "search_query" : "q",value:t)]
     return c.url
 }

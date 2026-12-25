@@ -43,6 +43,19 @@ final class PCLink: NSObject, URLSessionDelegate, @unchecked Sendable {
         guard control, (0...1).contains(p.x), (0...1).contains(p.y) else { return }
         task?.send(.string("\(name):\(Int(p.x*65535)):\(Int(p.y*65535))")) { _ in }
     }
+    func hover(_ p:SIMD2<Float>) { command("hover",at:p) }
+    func sendGamepad(_ input:PadInput) {
+        guard control else { return }
+        task?.send(.string(input.encodeForPC())) { _ in }
+    }
+    func sendGamepadReset() {
+        guard control else { return }
+        task?.send(.string("pad:0,0,0,0,0,0,0")) { _ in }
+    }
+    func setRelayPaused(_ paused:Bool) {
+        guard control else { return }
+        task?.send(.string(paused ? "relay:pause" : "relay:resume")) { _ in }
+    }
     func sendPose(_ pose:Pose,origin:V3 = V3(0,0,0)) {
         guard vr else { return }
         task?.send(.string(pose.vrPacket(origin:origin))) { _ in }

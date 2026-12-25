@@ -24,8 +24,33 @@ struct PadInput: Equatable {
     var menu = false              // Options
     var options = false           // Share / Create
     var home = false              // PS button
+    var l3 = false
+    var r3 = false
 
-    /// Decodes a compact PC-forwarded USB DualShock 4 state packet ("PAD:...").
+    /// Encodes live DualShock 4 state for ViGEmBus Xbox 360 virtualization on the connected PC.
+    func encodeForPC() -> String {
+        var bits:UInt32 = 0
+        if a { bits |= 1 }
+        if b { bits |= 2 }
+        if x { bits |= 4 }
+        if y { bits |= 8 }
+        if l1 { bits |= 16 }
+        if r1 { bits |= 32 }
+        if menu { bits |= 64 }
+        if options { bits |= 128 }
+        if touchpadClick { bits |= 256 }
+        if home { bits |= 2048 }
+        if l3 { bits |= 4096 }
+        if r3 { bits |= 8192 }
+        if dpad.y > 0.5 { bits |= 16384 }
+        if dpad.y < -0.5 { bits |= 32768 }
+        if dpad.x < -0.5 { bits |= 65536 }
+        if dpad.x > 0.5 { bits |= 131072 }
+        return String(format:"pad:%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%u",
+                      leftStick.x,leftStick.y,rightStick.x,rightStick.y,l2,r2,bits)
+    }
+
+    /// Decodes a compact PC-forwarded USB/Bluetooth DualShock 4 state packet ("PAD:...").
     static func decode(_ line:String) -> PadInput? {
         guard line.hasPrefix("PAD:") else { return nil }
         let p = line.dropFirst(4).split(separator:",",omittingEmptySubsequences:false)
@@ -46,7 +71,8 @@ struct PadInput: Equatable {
             a:(bits & 1) != 0, b:(bits & 2) != 0, x:(bits & 4) != 0, y:(bits & 8) != 0,
             l1:(bits & 16) != 0, r1:(bits & 32) != 0,
             l2:l2v, r2:r2v,
-            menu:(bits & 64) != 0, options:(bits & 128) != 0, home:(bits & 2048) != 0
+            menu:(bits & 64) != 0, options:(bits & 128) != 0, home:(bits & 2048) != 0,
+            l3:(bits & 4096) != 0, r3:(bits & 8192) != 0
         )
     }
 }
@@ -68,6 +94,7 @@ struct PadEngine {
         case tap(Int,String)
         case click(Int,V2)
         case rightClick(Int,V2)
+        case pcHover(Int,V2)
         case dragBegan(Int,V2)
         case drag(Int,V2,V2)
         case dragEnded(Int,V2)
@@ -81,6 +108,9 @@ struct PadEngine {
         case bringAll
         case toggleDock
         case cycleMood
+        case togglePCGameMode
+        case pcPad(PadInput)
+        case pcPadReset
         case exit
     }
 
@@ -99,6 +129,7 @@ struct PadEngine {
 
     var aim = V2(0,0)
     var precisionActive = false
+    var pcGameMode = false
     var isScrolling:Bool { scrolling }
     var reticle = ReticleState()
     var grabbingID:Int? { grab?.id }
@@ -109,14 +140,16 @@ struct PadEngine {
     private var prevSelect = false, prevTouchClick = false
     private var prevB = false, prevX = false, prevY = false, prevL2 = false
     private var prevDpad = V2(0,0), dpadRepeatAt = 0.0
-    private var pcScrollAt = -10.0, pcDragAt = -10.0, scrollVel = V2(0,0), scrollWinID = -1, scrollAt = -10.0
+    private var pcScrollAt = -10.0, pcDragAt = -10.0, pcHoverAt = -10.0
+    private var lastPCHoverID = -1, lastPCHoverUV = V2(-1,-1)
+    private var scrollVel = V2(0,0), scrollWinID = -1, scrollAt = -10.0
     private var lastHoverScrollID = -1, lastHoverScrollUV = V2(0.5,0.5)
     private var grab:Grab?
     private var press:Press?
     private var pcDragging = false
     private var resizingID:Int?
-    private var holdKey = 0 // 0 none, 1 options(menu), 2 share(options)
-    private var holdSince = 0.0, holdFired = false
+    private var holdKey = 0 // 0 none, 1 options(menu), 2 share(options), 3 Share+Options PC Gamepad chord
+    private var holdSince = 0.0, holdFired = false, chordWaitRelease = false
     private var activeUntil = 4.0, scrolling = false
 
     mutating func resetAim() { aim = V2(0,0) }
@@ -125,6 +158,69 @@ struct PadEngine {
         var actions:[Action] = []
         let dt = Float(lastTime < 0 ? 1.0/60 : min(0.05,max(0.002,t-lastTime)))
         lastTime = t
+
+        let hasPC = desk.apps.contains { $0.kind == .pc && $0.shown }
+        if pcGameMode && !hasPC {
+            pcGameMode = false
+            actions.append(.pcPadReset)
+        }
+
+        // Handle Share + Options (0.8s hold) FIRST so it toggles PC Gamepad Mode cleanly without single-button leak.
+        var holdRing:Float = 0
+        if input.menu && input.options {
+            activeUntil = t + 4.0
+            if !chordWaitRelease {
+                if holdKey != 3 { holdKey = 3; holdSince = t; holdFired = false }
+                if !holdFired {
+                    let held = Float(t - holdSince)
+                    holdRing = min(1,max(0,(held - 0.12) / 0.68))
+                    if held >= 0.80 {
+                        holdFired = true
+                        chordWaitRelease = true
+                        if hasPC {
+                            pcGameMode.toggle()
+                            actions.append(.togglePCGameMode)
+                            if !pcGameMode { actions.append(.pcPadReset) }
+                        }
+                    }
+                }
+            }
+        } else {
+            if holdKey == 3 {
+                holdKey = 0; holdFired = false
+                if input.menu || input.options { chordWaitRelease = true }
+            }
+            if chordWaitRelease && !input.menu && !input.options {
+                chordWaitRelease = false
+            }
+        }
+
+        // When PC Gamepad Mode is active, route the controller directly to Windows (ViGEmBus) without driving AR menus.
+        if pcGameMode {
+            let docked = desk.step(
+                t,head:head,steady:steady,
+                hoverWin:-1,hoverPoint:V2(0,0),hoverPart:.nothing,
+                pressedWin:-1,movingWin:-1,resizing:false,
+                cursorOn:0,cursorCharge:0
+            )
+            if docked { actions.append(.placed(Desk.dockID)) }
+            if !chordWaitRelease && !(input.menu && input.options) {
+                actions.append(.pcPad(input))
+            } else {
+                // Keep buttons clean during the 0.8s exit chord hold so toggling out never sticks in-game.
+                var clean = PadInput(connected:input.connected,name:input.name,isDualShock:input.isDualShock)
+                clean.leftStick = input.leftStick; clean.rightStick = input.rightStick
+                clean.l2 = input.l2; clean.r2 = input.r2
+                actions.append(.pcPad(clean))
+            }
+            reticle = ReticleState(
+                ray:head.local(unit(head.world(V3(aim.x,aim.y,-1)))),
+                depth:1.25, alpha:0, press:0, mode:.content, exitProgress:holdRing
+            )
+            prevSelect = false; prevTouchClick = false; prevB = false; prevX = false; prevY = false; prevL2 = false; prevDpad = V2(0,0)
+            prevTouch1 = nil; prevTouch2 = nil; grab = nil; press = nil; pcDragging = false; resizingID = nil
+            return actions
+        }
 
         // 1. Touchpad 2-finger state & 1-finger relative aiming with jump/lift/click guards.
         let t1On = input.touchpad1Down || abs(input.touchpad1.x) > 0.002 || abs(input.touchpad1.y) > 0.002
@@ -407,7 +503,7 @@ struct PadEngine {
             actions.append(.placed(rid))
         }
 
-        // 7. L2 Right-Click directly at cursor on My PC.
+        // 7. L2 Right-Click + Live Windows Hover Cursor directly at cursor on My PC.
         let l2Now = input.l2 > 0.55
         if l2Now && !prevL2, overPCView, let h = hitInfo {
             activeUntil = t + 4.0
@@ -416,33 +512,44 @@ struct PadEngine {
         }
         prevL2 = l2Now
 
+        if grab == nil && !pcDragging, let h = hitInfo, desk.wins[h.index].kind == .pc && h.part == .view {
+            let w = desk.wins[h.index]
+            let uv = w.inView(h.point)
+            if (w.id != lastPCHoverID || len(uv - lastPCHoverUV) > 0.0018) && t - pcHoverAt >= 0.028 {
+                lastPCHoverID = w.id; lastPCHoverUV = uv; pcHoverAt = t
+                actions.append(.pcHover(w.id,uv))
+            }
+        }
+
         // 8. Face buttons: Square = Play/Pause, Circle = Context Back, Triangle = Bring all & Recenter.
         if input.x && !prevX { activeUntil = t + 4.0; actions.append(.playPause) }
         if input.b && !prevB { activeUntil = t + 4.0; actions.append(.back) }
         if input.y && !prevY { activeUntil = t + 4.0; aim = V2(0,0); actions.append(.bringAll) }
         prevX = input.x; prevB = input.b; prevY = input.y
 
-        // 9. Options (Dock tap / Hold Exit) & Share (Room Mood tap / Hold Exit).
-        var exitProgress:Float = 0
-        let activeKey = input.menu ? 1 : (input.options ? 2 : 0)
-        if activeKey != 0 {
-            activeUntil = t + 4.0
-            if holdKey != activeKey {
-                holdKey = activeKey; holdSince = t; holdFired = false
-            }
-            if !holdFired {
-                let held = Float(t - holdSince)
-                exitProgress = min(1,max(0,(held - 0.18) / 0.92))
-                if exitProgress >= 1 {
-                    holdFired = true
-                    actions.append(.exit)
+        // 9. Solo Options (Dock tap / Hold Exit) & Share (Room Mood tap / Hold Exit), skipped during Share+Options chord.
+        var exitProgress:Float = holdRing
+        if holdKey != 3 && !chordWaitRelease {
+            let activeKey = input.menu ? 1 : (input.options ? 2 : 0)
+            if activeKey != 0 {
+                activeUntil = t + 4.0
+                if holdKey != activeKey {
+                    holdKey = activeKey; holdSince = t; holdFired = false
                 }
+                if !holdFired {
+                    let held = Float(t - holdSince)
+                    exitProgress = max(exitProgress,min(1,max(0,(held - 0.18) / 0.92)))
+                    if exitProgress >= 1 {
+                        holdFired = true
+                        actions.append(.exit)
+                    }
+                }
+            } else if holdKey != 0 {
+                if !holdFired {
+                    actions.append(holdKey == 1 ? .toggleDock : .cycleMood)
+                }
+                holdKey = 0; holdFired = false
             }
-        } else if holdKey != 0 {
-            if !holdFired {
-                actions.append(holdKey == 1 ? .toggleDock : .cycleMood)
-            }
-            holdKey = 0; holdFired = false
         }
 
         // 10. Wake/fade reticle nicely & advance Desk window visuals.
@@ -594,7 +701,9 @@ import GameController
             r2:gp.rightTrigger.value,
             menu:gp.buttonMenu.isPressed,
             options:gp.buttonOptions?.isPressed ?? false,
-            home:gp.buttonHome?.isPressed ?? false
+            home:gp.buttonHome?.isPressed ?? false,
+            l3:gp.leftThumbstickButton?.isPressed ?? false,
+            r3:gp.rightThumbstickButton?.isPressed ?? false
         )
         if let ds4 = gp as? GCDualShockGamepad {
             out.touchpad1 = V2(ds4.touchpadPrimary.xAxis.value,ds4.touchpadPrimary.yAxis.value)

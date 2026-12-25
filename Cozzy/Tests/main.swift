@@ -205,8 +205,16 @@ s.run(0.04)
 check(s.actions.contains { if case .dragBegan(let id,_) = $0 { return id == pcId }; return false }
    && s.actions.contains { if case .dragEnded(let id,_) = $0 { return id == pcId }; return false },"Cross hold+release on My PC emits dragBegan and dragEnded")
 
-let decoded = PadInput.decode("PAD:0.25,-0.50,0.10,0.00,-1,0,0.00,0.85,0.40,-0.20,0.00,0.00,513")
-check(decoded?.a == true && decoded?.touchpad1Down == true && decoded?.dpad.x == -1 && (decoded?.r2 ?? 0) > 0.8,"PC USB DualShock 4 relay packet decodes cleanly")
+let decoded = PadInput.decode("PAD:0.25,-0.50,0.10,0.00,-1,0,0.00,0.85,0.40,-0.20,0.00,0.00,12801")
+check(decoded?.a == true && decoded?.touchpad1Down == true && decoded?.dpad.x == -1 && (decoded?.r2 ?? 0) > 0.8 && decoded?.l3 == true && decoded?.r3 == true,"PC USB/Bluetooth DualShock 4 relay packet with L3/R3 decodes cleanly")
+var pcSendPkt = PadInput(connected:true,isDualShock:true,leftStick:V2(0.5,-0.25),dpad:V2(1,0),a:true,menu:true,l3:true)
+check(pcSendPkt.encodeForPC() == "pad:0.500,-0.250,0.000,0.000,0.00,0.00,135233","PC ViGEmBus gamepad packet encodes sticks, D-pad, L3, Options and Cross cleanly")
+
+// Live PC hover cursor tracking without holding click.
+s.actions = []
+s.pad.aim = s.aimAt(pcId,V2(-0.09,0.02))
+s.run(0.06)
+check(s.actions.contains { if case .pcHover(let id,_) = $0 { return id == pcId }; return false },"hovering over My PC moves Windows cursor live without clicking")
 
 // 7. Face buttons & Options/Share tap vs Hold-to-Exit + Dock space passthrough.
 s = Sim(); s.place(); s.actions = []
@@ -221,10 +229,29 @@ s.actions = []
 s.run(0.10) { _ in var p = PadInput(connected:true,isDualShock:true); p.options = true; return p }
 s.run(0.04)
 check(s.actions == [.cycleMood],"short Share tap cycles Room Mood")
+// Wait for full release before starting solo test after chord, or start fresh for Options/Share tests.
 s.actions = []
 s.run(1.25) { _ in var p = PadInput(connected:true,isDualShock:true); p.menu = true; return p }
 s.run(0.06)
 check(s.actions == [.exit],"holding Options >= 1.1s emits exit ONCE without toggling Dock on release")
+
+// 7b. Holding Share + Options >= 0.8s toggles PC Gamepad Mode cleanly WITHOUT triggering Exit, Dock or Mood!
+s = Sim(); s.place(); s.desk.showDock(false,head:s.head)
+_ = s.desk.open(.pc,half:V2(0.38,0.272),spots:[],view:Area(c:V2(0,-0.044),h:V2(0.36,0.2025)),head:s.head)
+s.run(0.2); s.actions = []
+s.run(0.85) { _ in var p = PadInput(connected:true,isDualShock:true); p.menu = true; p.options = true; return p }
+s.run(0.06)
+check(s.pad.pcGameMode && s.actions.contains(.togglePCGameMode) && !s.actions.contains(.exit) && !s.actions.contains(.toggleDock) && !s.actions.contains(.cycleMood),
+      "Share + Options >= 0.8s toggles PC Gamepad Mode ON without triggering Exit/Dock/Mood")
+s.actions = []
+s.run(0.06) { _ in var p = PadInput(connected:true,isDualShock:true); p.leftStick = V2(0.9,-0.4); p.a = true; p.b = true; return p }
+check(s.actions.contains { if case .pcPad(let p) = $0 { return p.a && p.b && p.leftStick.x > 0.8 }; return false } && !s.actions.contains(.back),
+      "while PC Gamepad Mode is active, controller sends pcPad to Windows instead of triggering AR Back")
+s.actions = []
+s.run(0.85) { _ in var p = PadInput(connected:true,isDualShock:true); p.menu = true; p.options = true; return p }
+s.run(0.06)
+check(!s.pad.pcGameMode && s.actions.contains(.togglePCGameMode) && s.actions.contains(.pcPadReset),
+      "holding Share + Options >= 0.8s exits PC Gamepad Mode and resets virtual PC gamepad")
 
 // Dock background passthrough + bringAll + cinema + optics + games (core invariants unchanged).
 var ptSim = Sim(); let ptWeb = ptSim.web()
@@ -234,8 +261,8 @@ check(ptSim.actions.contains { if case .click(let id,_) = $0 { return id == ptWe
 
 s = Sim(); s.place(); s.desk.showDock(false,head:s.head)
 var ids:[Int] = []
-for _ in 0..<10 { if let i = s.desk.open(.web,half:V2(0.38,0.26),spots:[],view:nil,head:s.head) { ids.append(i) } }
-check(ids.count == 8,"eight windows open, more are refused")
+for _ in 0..<12 { if let i = s.desk.open(.web,half:V2(0.38,0.272),spots:[],view:nil,head:s.head) { ids.append(i) } }
+check(ids.count == 10,"ten spatial windows open concurrently, more are gracefully refused")
 s.head = Pose(x:V3(1,0,0),y:V3(0,0,1),z:V3(0,-1,0),p:V3(0,0,0))
 _ = s.desk.bringAll(head:s.head); s.run(2)
 let up = s.desk[ids[0]]!.pose
@@ -254,8 +281,25 @@ let sq = [V2(0,0),V2(512,0),V2(512,288),V2(0,288)], to = [V2(100,90),V2(290,80),
 let hm = homography(sq,to)!
 check(zip(sq,to).allSatisfy { p,q in let x = Double(p.x), y = Double(p.y), k = hm[6]*x+hm[7]*y+1
     return abs((hm[0]*x+hm[1]*y+hm[2])/k-Double(q.x)) < 0.01 && abs((hm[3]*x+hm[4]*y+hm[5])/k-Double(q.y)) < 0.01 },"websites are fitted onto the glass")
-check(destination("lofi music",youtube:true)?.absoluteString == "https://m.youtube.com/results?search_query=lofi%20music","YouTube search")
+check(destination("lofi music",youtube:true)?.absoluteString == "https://www.youtube.com/results?search_query=lofi%20music","YouTube Desktop search")
+check(destination("lofi music",youtube:true,desktop:false)?.absoluteString == "https://m.youtube.com/results?search_query=lofi%20music","YouTube Mobile search")
 check(destination("wikipedia.org",youtube:false)?.absoluteString == "https://wikipedia.org" && destination(" ",youtube:false) == nil,"web address")
+check(inAppURL(URL(string:"youtube://www.youtube.com/watch?v=abc")!,desktop:true)?.absoluteString == "https://www.youtube.com/watch?v=abc","youtube:// scheme rewrites inside app instead of launching external app")
+check(inAppURL(URL(string:"intent://www.youtube.com/results?search_query=anime#Intent;scheme=https;end")!,desktop:true)?.absoluteString == "https://www.youtube.com/results?search_query=anime","intent:// scheme stays inside app")
+check(inAppURL(URL(string:"https://m.youtube.com/watch?v=xyz")!,desktop:true)?.absoluteString == "https://www.youtube.com/watch?v=xyz","m.youtube switches to www.youtube in desktop mode")
+
+// 9. Unlimited + TabDeck + Multi-Window Live Web Pool.
+var deck = TabDeck(firstTitle:"YouTube",desktop:true)
+for n in 2...15 { _ = deck.add(title:"Tab \(n)") }
+check(deck.count == 15 && deck.current?.id == 15 && deck.current?.desktop == true,"TabDeck supports adding 15+ tabs without any artificial cap")
+let visEnd = deck.visible(maxVisible:3)
+check(visEnd.map(\.tab.id) == [13,14,15] && visEnd.last?.active == true,"sliding tab strip tracks newly added tabs cleanly")
+deck.stepVisible(-4)
+check(deck.visible(maxVisible:3).map(\.tab.id) == [9,10,11],"stepping left scrolls visible tab pills")
+_ = deck.closeActive()
+check(deck.count == 14 && deck.current?.id == 14,"closing active tab selects neighbor smoothly")
+let pool = liveWebPool(recent:[10,8,5],openWebIDs:[1,2,3,4,5,6,7,8,9,10],maxLive:6)
+check(pool.count == 6 && pool.contains(10) && pool.contains(8) && pool.contains(5) && pool.contains(9),"multi-window live pool keeps up to 6 concurrent live windows active without pausing")
 
 var g = Bubbles(); g.start(0); var tt = 0.0
 while tt < 5 { tt += 1.0/60; _ = g.step(tt,head:Pose(),tips:[]) }

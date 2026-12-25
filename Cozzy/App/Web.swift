@@ -3,144 +3,413 @@ import WebKit
 
 private final class PairView: UIView { override class var layerClass:AnyClass { CAReplicatorLayer.self } }
 
-/// Websites on the glass. One page is live at a time and is shown to both eyes by the system,
-/// underneath the 3D picture, which leaves an opening for it. Nothing is copied or recorded.
+/// Spatial browser manager: runs multiple live 3D stereo web windows side-by-side with unlimited + tabs,
+/// crisp 720p Desktop Mode, and in-app link confinement so external apps never hijack playback.
 @MainActor final class Web: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     enum Site: String { case youtube, anime, movies, browser }
-    static let size = CGSize(width:512,height:288)
+    struct TabKey: Hashable { let win:Int, tab:Int }
+
+    static let desktopSize = CGSize(width:1280,height:720)
+    static let mobileSize = CGSize(width:512,height:288)
     private static let edge:CGFloat = 10
-    private struct Page { let view:WKWebView, site:Site; var title:String; var loaded = false; var still:CGImage? = nil; var count = 0 }
+    private static let maxLiveWindows = 6
+    private static let maxWarmViews = 8
+
+    private final class Surface {
+        let pair = PairView(), clip = UIView(), sheet = UIView()
+        var activeTabID:Int
+        var live = true
+        var boundsSize = Web.desktopSize
+
+        init(tabID:Int,desktop:Bool) {
+            activeTabID = tabID
+            pair.addSubview(clip); clip.addSubview(sheet)
+            clip.clipsToBounds = true
+            sheet.backgroundColor = UIColor(white:0.05,alpha:1)
+            sheet.layer.anchorPoint = .zero
+            sheet.layer.position = .zero
+            sheet.isHidden = true
+            (pair.layer as? CAReplicatorLayer)?.instanceCount = 2
+            applySize(desktop ? Web.desktopSize : Web.mobileSize)
+        }
+        func applySize(_ s:CGSize) {
+            boundsSize = s
+            sheet.bounds = CGRect(x:0,y:0,width:s.width+Web.edge*2,height:s.height+Web.edge*2)
+        }
+    }
+
+    private struct Tab {
+        var site:Site
+        var view:WKWebView?
+        var desktop:Bool
+        var muted:Bool = false
+        var title:String
+        var url:URL?
+        var loaded = false
+        var still:CGImage? = nil
+        var count = 0
+        var lastUsed:Double = 0
+    }
+
     let base = UIView()
-    private let pair = PairView(), clip = UIView(), sheet = UIView()
-    private var pages:[Int:Page] = [:]
-    private(set) var live:Int?
-    /// Called when a text box on the page is selected.
+    private var surfaces:[Int:Surface] = [:]
+    private var tabs:[TabKey:Tab] = [:]
+    private var recentWins:[Int] = []
+    private(set) var liveFocus:Int?
     var wantsKeys:((Int)->Void)?
 
     override init() {
         super.init()
         base.backgroundColor = .black
-        base.addSubview(pair); pair.addSubview(clip); clip.addSubview(sheet)
-        clip.clipsToBounds = true
-        sheet.backgroundColor = UIColor(white:0.05,alpha:1)
-        sheet.layer.anchorPoint = .zero
-        sheet.bounds = CGRect(x:0,y:0,width:Self.size.width+Self.edge*2,height:Self.size.height+Self.edge*2)
-        sheet.layer.position = .zero
-        sheet.isHidden = true
-        (pair.layer as? CAReplicatorLayer)?.instanceCount = 2
     }
 
-    static func configuration() -> WKWebViewConfiguration {
+    static func configuration(desktop:Bool = true) -> WKWebViewConfiguration {
         let c = WKWebViewConfiguration()
         c.allowsInlineMediaPlayback = true
         c.allowsPictureInPictureMediaPlayback = false
         c.mediaTypesRequiringUserActionForPlayback = []
-        c.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
+        c.defaultWebpagePreferences.preferredContentMode = desktop ? .desktop : .mobile
+        if !desktop {
+            c.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
+        }
         return c
     }
-    func open(_ id:Int,_ site:Site) {
-        let c = Self.configuration()
+
+    private func makeView(desktop:Bool,muted:Bool) -> WKWebView {
+        let c = Self.configuration(desktop:desktop)
         c.userContentController.addUserScript(WKUserScript(source:Self.script,injectionTime:.atDocumentStart,forMainFrameOnly:false))
         c.userContentController.add(Relay(self),name:"cozzy")
-        let v = WKWebView(frame:CGRect(origin:CGPoint(x:Self.edge,y:Self.edge),size:Self.size),configuration:c)
+        let size = desktop ? Self.desktopSize : Self.mobileSize
+        let v = WKWebView(frame:CGRect(origin:CGPoint(x:Self.edge,y:Self.edge),size:size),configuration:c)
         v.navigationDelegate = self; v.uiDelegate = self
         v.isOpaque = false
         v.backgroundColor = UIColor(white:0.07,alpha:1)
         v.scrollView.backgroundColor = UIColor(white:0.07,alpha:1)
         v.scrollView.contentInsetAdjustmentBehavior = .never
         v.isUserInteractionEnabled = false
-        pages[id] = Page(view:v,site:site,title:"Loading")
-        home(id)
-        activate(id)
+        if muted { v.evaluateJavaScript("window.__cozzy&&__cozzy.mute(true)") { _,_ in } }
+        return v
     }
-    func close(_ id:Int) {
-        guard let p = pages.removeValue(forKey:id) else { return }
-        p.view.configuration.userContentController.removeAllScriptMessageHandlers()
-        p.view.stopLoading(); p.view.removeFromSuperview()
-        if live == id { live = nil; sheet.isHidden = true }
+
+    func open(_ winID:Int,tabID:Int,_ site:Site,desktop:Bool = true) {
+        let surf = Surface(tabID:tabID,desktop:desktop)
+        surfaces[winID] = surf
+        base.addSubview(surf.pair)
+        let v = makeView(desktop:desktop,muted:false)
+        let key = TabKey(win:winID,tab:tabID)
+        tabs[key] = Tab(site:site,view:v,desktop:desktop,title:"Loading",url:nil,lastUsed:CACurrentMediaTime())
+        surf.sheet.addSubview(v)
+        loadHome(key)
+        touchWindow(winID)
     }
-    func closeAll() { for id in Array(pages.keys) { close(id) } }
-    /// Only the page in use runs. The others pause and show their last picture.
-    func activate(_ id:Int) {
-        guard live != id, let p = pages[id] else { return }
-        if let old = live, let q = pages[old] {
-            q.view.pauseAllMediaPlayback(completionHandler:nil)
-            if q.loaded {
-                q.view.takeSnapshot(with:nil) { [weak self] image,_ in
-                    guard let self, self.live != old else { return }
-                    if let cg = image?.cgImage, !Self.isBlankWhite(cg) {
-                        self.pages[old]?.still = cg; self.pages[old]?.count += 1
-                    }
-                    q.view.removeFromSuperview()
-                }
-                sheet.sendSubviewToBack(q.view)
-            } else {
-                q.view.removeFromSuperview()
+
+    func addTab(winID:Int,tabID:Int,_ site:Site,desktop:Bool = true) {
+        guard let surf = surfaces[winID] else { open(winID,tabID:tabID,site,desktop:desktop); return }
+        detachCurrentTab(winID:winID,surf:surf,pauseAudio:false)
+        surf.activeTabID = tabID
+        surf.applySize(desktop ? Self.desktopSize : Self.mobileSize)
+        let v = makeView(desktop:desktop,muted:false)
+        let key = TabKey(win:winID,tab:tabID)
+        tabs[key] = Tab(site:site,view:v,desktop:desktop,title:"Loading",url:nil,lastUsed:CACurrentMediaTime())
+        surf.sheet.addSubview(v)
+        loadHome(key)
+        touchWindow(winID)
+    }
+
+    func selectTab(winID:Int,tabID:Int) {
+        guard let surf = surfaces[winID], let existing = tabs[TabKey(win:winID,tab:tabID)] else { return }
+        if surf.activeTabID != tabID {
+            detachCurrentTab(winID:winID,surf:surf,pauseAudio:false)
+            surf.activeTabID = tabID
+        }
+        surf.applySize(existing.desktop ? Self.desktopSize : Self.mobileSize)
+        let key = TabKey(win:winID,tab:tabID)
+        ensureAttached(key,onto:surf)
+        touchWindow(winID)
+    }
+
+    func closeTab(winID:Int,tabID:Int,nextTabID:Int?) {
+        let key = TabKey(win:winID,tab:tabID)
+        if let t = tabs.removeValue(forKey:key), let v = t.view {
+            v.configuration.userContentController.removeAllScriptMessageHandlers()
+            v.stopLoading(); v.removeFromSuperview()
+        }
+        guard let nextTabID else { close(winID); return }
+        selectTab(winID:winID,tabID:nextTabID)
+    }
+
+    func close(_ winID:Int) {
+        for key in Array(tabs.keys) where key.win == winID {
+            if let t = tabs.removeValue(forKey:key), let v = t.view {
+                v.configuration.userContentController.removeAllScriptMessageHandlers()
+                v.stopLoading(); v.removeFromSuperview()
             }
         }
-        live = id
-        sheet.addSubview(p.view)
+        if let surf = surfaces.removeValue(forKey:winID) {
+            surf.pair.removeFromSuperview()
+        }
+        recentWins.removeAll { $0 == winID }
+        if liveFocus == winID { liveFocus = recentWins.first }
     }
-    func has(_ id:Int) -> Bool { pages[id] != nil }
-    func title(_ id:Int) -> String { pages[id]?.title ?? "" }
-    func site(_ id:Int) -> Site? { pages[id]?.site }
-    func still(_ id:Int) -> (CGImage,Int)? { pages[id].flatMap { p in p.still.map { ($0,p.count) } } }
 
-    func home(_ id:Int) {
-        guard let p = pages[id] else { return }
-        switch p.site {
-        case .youtube: p.view.load(URLRequest(url:URL(string:"https://m.youtube.com/")!))
-        case .anime: p.view.loadHTMLString(Self.shelf("Anime",[
-            ("Crunchyroll","https://www.crunchyroll.com/"),("Muse India","https://m.youtube.com/results?search_query=muse+india+anime"),
-            ("Ani-One Asia","https://m.youtube.com/results?search_query=ani-one+asia+anime"),("Anime on Netflix","https://www.netflix.com/browse/genre/7424")]),baseURL:nil)
-        case .movies: p.view.loadHTMLString(Self.shelf("Movies",[
-            ("JioHotstar","https://www.hotstar.com/in"),("Netflix","https://www.netflix.com/"),("Prime Video","https://www.primevideo.com/"),
-            ("Free films","https://archive.org/details/feature_films"),("Full movies on YouTube","https://m.youtube.com/results?search_query=full+movie"),
-            ("Trailers","https://m.youtube.com/results?search_query=new+movie+trailer")]),baseURL:nil)
-        case .browser: p.view.load(URLRequest(url:URL(string:"https://duckduckgo.com/")!))
+    func closeAll() { for winID in Array(surfaces.keys) { close(winID) } }
+
+    func focus(_ winID:Int) {
+        guard surfaces[winID] != nil else { return }
+        touchWindow(winID)
+        if let surf = surfaces[winID] {
+            ensureAttached(TabKey(win:winID,tab:surf.activeTabID),onto:surf)
         }
     }
-    func back(_ id:Int) { guard let v = pages[id]?.view else { return }; if v.canGoBack { v.goBack() } else { home(id) } }
-    func canGoBack(_ id:Int) -> Bool { pages[id]?.view.canGoBack ?? false }
-    func go(_ id:Int,_ typed:String) {
-        guard let p = pages[id], let u = destination(typed,youtube:p.site == .youtube) else { return }
-        p.view.load(URLRequest(url:u))
+
+    private func touchWindow(_ winID:Int) {
+        liveFocus = winID
+        recentWins.removeAll { $0 == winID }
+        recentWins.insert(winID,at:0)
+        rebalanceLivePool()
     }
-    private func run(_ id:Int,_ js:String) { pages[id]?.view.evaluateJavaScript("window.__cozzy&&"+js) { _,_ in } }
-    func click(_ id:Int,_ p:V2) { run(id,"__cozzy.tap(\(Float(Self.size.width)*p.x),\(Float(Self.size.height)*p.y))") }
-    func scroll(_ id:Int,_ p:V2,_ d:V2) {
-        run(id,"__cozzy.scroll(\(Float(Self.size.width)*p.x),\(Float(Self.size.height)*p.y),\(-d.x*Float(Self.size.width)*1.6),\(d.y*Float(Self.size.height)*1.6))")
+
+    private func ensureAttached(_ key:TabKey,onto surf:Surface) {
+        guard var tab = tabs[key] else { return }
+        let s = tab.desktop ? Self.desktopSize : Self.mobileSize
+        if surf.boundsSize != s { surf.applySize(s) }
+        if tab.view == nil {
+            let v = makeView(desktop:tab.desktop,muted:tab.muted)
+            tab.view = v
+            if let url = tab.url, let safe = inAppURL(url,desktop:tab.desktop) {
+                v.load(URLRequest(url:safe))
+            } else {
+                tabs[key] = tab
+                loadHome(key)
+            }
+        }
+        tab.lastUsed = CACurrentMediaTime()
+        tabs[key] = tab
+        if let v = tab.view {
+            v.frame = CGRect(origin:CGPoint(x:Self.edge,y:Self.edge),size:s)
+            if v.superview !== surf.sheet {
+                for sub in surf.sheet.subviews where sub !== v { sub.removeFromSuperview() }
+                surf.sheet.addSubview(v)
+            }
+        }
+        surf.live = true
     }
-    func play(_ id:Int) { run(id,"__cozzy.play()") }
-    func fill(_ id:Int,_ text:String) {
+
+    private func detachCurrentTab(winID:Int,surf:Surface,pauseAudio:Bool) {
+        let key = TabKey(win:winID,tab:surf.activeTabID)
+        guard var tab = tabs[key], let v = tab.view else { return }
+        if pauseAudio { v.pauseAllMediaPlayback(completionHandler:nil) }
+        if tab.loaded {
+            v.takeSnapshot(with:nil) { [weak self] image,_ in
+                guard let self else { return }
+                if let cg = image?.cgImage, !Self.isBlankWhite(cg) {
+                    self.tabs[key]?.still = cg; self.tabs[key]?.count += 1
+                }
+                if self.surfaces[winID]?.activeTabID != key.tab || !(self.surfaces[winID]?.live ?? false) {
+                    v.removeFromSuperview()
+                }
+            }
+        } else {
+            v.removeFromSuperview()
+        }
+        tab.lastUsed = CACurrentMediaTime()
+        tabs[key] = tab
+    }
+
+    /// Keeps multiple open floating windows live side-by-side up to maxLiveWindows without blocking multitasking.
+    private func rebalanceLivePool() {
+        let openWinIDs = Array(surfaces.keys)
+        let keepLive = liveWebPool(recent:recentWins,openWebIDs:openWinIDs,maxLive:Self.maxLiveWindows)
+        for winID in openWinIDs {
+            guard let surf = surfaces[winID] else { continue }
+            let wantLive = keepLive.contains(winID)
+            if surf.live && !wantLive {
+                surf.live = false
+                surf.sheet.isHidden = true
+                detachCurrentTab(winID:winID,surf:surf,pauseAudio:true)
+            } else if !surf.live && wantLive {
+                surf.live = true
+                ensureAttached(TabKey(win:winID,tab:surf.activeTabID),onto:surf)
+            }
+        }
+        // Hibernate surplus detached hidden tabs only if total active WKWebViews exceed maxWarmViews.
+        let activeKeys = Set(surfaces.filter { $0.value.live }.map { TabKey(win:$0.key,tab:$0.value.activeTabID) })
+        let warmExtra = tabs.filter { !activeKeys.contains($0.key) && $0.value.view != nil }
+            .sorted { $0.value.lastUsed < $1.value.lastUsed }
+        let totalViews = activeKeys.count + warmExtra.count
+        if totalViews > Self.maxWarmViews {
+            for (key,_) in warmExtra.prefix(totalViews - Self.maxWarmViews) {
+                if let v = tabs[key]?.view {
+                    v.configuration.userContentController.removeAllScriptMessageHandlers()
+                    v.stopLoading(); v.removeFromSuperview()
+                }
+                tabs[key]?.view = nil
+            }
+        }
+    }
+
+    func has(_ winID:Int) -> Bool { surfaces[winID] != nil }
+    func isLive(_ winID:Int) -> Bool { surfaces[winID]?.live ?? false }
+    func activeTabID(_ winID:Int) -> Int? { surfaces[winID]?.activeTabID }
+    func isDesktop(_ winID:Int) -> Bool {
+        guard let surf = surfaces[winID] else { return true }
+        return tabs[TabKey(win:winID,tab:surf.activeTabID)]?.desktop ?? true
+    }
+    func isMuted(_ winID:Int) -> Bool {
+        guard let surf = surfaces[winID] else { return false }
+        return tabs[TabKey(win:winID,tab:surf.activeTabID)]?.muted ?? false
+    }
+    func canGoBack(_ winID:Int) -> Bool { activeView(winID)?.canGoBack ?? false }
+    func title(_ winID:Int) -> String { activeTab(winID)?.title ?? "" }
+    func tabTitle(_ winID:Int,tabID:Int) -> String { tabs[TabKey(win:winID,tab:tabID)]?.title ?? "Tab" }
+    func site(_ winID:Int) -> Site? { activeTab(winID)?.site }
+    func still(_ winID:Int) -> (CGImage,Int)? {
+        guard let t = activeTab(winID), let img = t.still else { return nil }
+        return (img,t.count)
+    }
+
+    private func activeKey(_ winID:Int) -> TabKey? { surfaces[winID].map { TabKey(win:winID,tab:$0.activeTabID) } }
+    private func activeTab(_ winID:Int) -> Tab? { activeKey(winID).flatMap { tabs[$0] } }
+    private func activeView(_ winID:Int) -> WKWebView? { activeTab(winID)?.view }
+
+    func toggleDesktop(_ winID:Int) {
+        guard let key = activeKey(winID), let old = tabs[key], let surf = surfaces[winID] else { return }
+        let nextDesktop = !old.desktop
+        let currentURL = old.view?.url ?? old.url
+        if let v = old.view {
+            v.configuration.userContentController.removeAllScriptMessageHandlers()
+            v.stopLoading(); v.removeFromSuperview()
+        }
+        let nextView = makeView(desktop:nextDesktop,muted:old.muted)
+        var updated = old
+        updated.desktop = nextDesktop
+        updated.view = nextView
+        tabs[key] = updated
+        surf.applySize(nextDesktop ? Self.desktopSize : Self.mobileSize)
+        surf.sheet.addSubview(nextView)
+        if let currentURL, let safe = inAppURL(currentURL,desktop:nextDesktop) {
+            nextView.load(URLRequest(url:safe))
+        } else {
+            loadHome(key)
+        }
+        touchWindow(winID)
+    }
+
+    func toggleMute(_ winID:Int) {
+        guard let key = activeKey(winID), var tab = tabs[key] else { return }
+        tab.muted.toggle()
+        tabs[key] = tab
+        run(winID,"__cozzy.mute(\(tab.muted ? "true" : "false"))")
+    }
+
+    func home(_ winID:Int) { if let key = activeKey(winID) { loadHome(key) } }
+
+    private func loadHome(_ key:TabKey) {
+        guard let t = tabs[key], let v = t.view else { return }
+        let ytHost = t.desktop ? "www.youtube.com" : "m.youtube.com"
+        switch t.site {
+        case .youtube:
+            let u = URL(string:"https://\(ytHost)/")!
+            tabs[key]?.url = u; tabs[key]?.title = "YouTube"
+            v.load(URLRequest(url:u))
+        case .anime:
+            tabs[key]?.url = nil; tabs[key]?.title = "Anime"
+            v.loadHTMLString(Self.shelf("Anime",[
+                ("Crunchyroll","https://www.crunchyroll.com/"),
+                ("Muse India","https://\(ytHost)/results?search_query=muse+india+anime"),
+                ("Ani-One Asia","https://\(ytHost)/results?search_query=ani-one+asia+anime"),
+                ("Muse Asia","https://\(ytHost)/results?search_query=muse+asia+anime"),
+                ("Anime on Netflix","https://www.netflix.com/browse/genre/7424"),
+                ("AniList","https://anilist.co/")]),baseURL:nil)
+        case .movies:
+            tabs[key]?.url = nil; tabs[key]?.title = "Movies"
+            v.loadHTMLString(Self.shelf("Movies",[
+                ("JioHotstar","https://www.hotstar.com/in"),
+                ("Netflix","https://www.netflix.com/"),
+                ("Prime Video","https://www.primevideo.com/"),
+                ("Free films","https://archive.org/details/feature_films"),
+                ("Full movies on YouTube","https://\(ytHost)/results?search_query=full+movie"),
+                ("Trailers","https://\(ytHost)/results?search_query=new+movie+trailer")]),baseURL:nil)
+        case .browser:
+            let u = URL(string:"https://duckduckgo.com/")!
+            tabs[key]?.url = u; tabs[key]?.title = "Browser"
+            v.load(URLRequest(url:u))
+        }
+    }
+
+    func back(_ winID:Int) {
+        focus(winID)
+        guard let v = activeView(winID) else { return }
+        if v.canGoBack { v.goBack() } else { home(winID) }
+    }
+    func go(_ winID:Int,_ typed:String) {
+        focus(winID)
+        guard let key = activeKey(winID), let t = tabs[key], let v = t.view,
+              let u = destination(typed,youtube:t.site == .youtube,desktop:t.desktop) else { return }
+        tabs[key]?.url = u
+        v.load(URLRequest(url:u))
+    }
+
+    private func run(_ winID:Int,_ js:String) { activeView(winID)?.evaluateJavaScript("window.__cozzy&&"+js) { _,_ in } }
+    func click(_ winID:Int,_ p:V2) {
+        focus(winID)
+        guard let surf = surfaces[winID] else { return }
+        run(winID,"__cozzy.tap(\(Float(surf.boundsSize.width)*p.x),\(Float(surf.boundsSize.height)*p.y))")
+    }
+    func scroll(_ winID:Int,_ p:V2,_ d:V2) {
+        guard let surf = surfaces[winID] else { return }
+        let k = activeKey(winID).flatMap { tabs[$0] }?.view != nil
+        if !k { focus(winID) }
+        run(winID,"__cozzy.scroll(\(Float(surf.boundsSize.width)*p.x),\(Float(surf.boundsSize.height)*p.y),\(-d.x*Float(surf.boundsSize.width)*1.6),\(d.y*Float(surf.boundsSize.height)*1.6))")
+    }
+    func play(_ winID:Int) {
+        focus(winID)
+        run(winID,"__cozzy.play()")
+    }
+    func fill(_ winID:Int,_ text:String) {
+        focus(winID)
         guard let d = try? JSONSerialization.data(withJSONObject:[text]), let s = String(data:d,encoding:.utf8) else { return }
-        run(id,"__cozzy.fill(\(s)[0])")
+        run(winID,"__cozzy.fill(\(s)[0])")
     }
 
-    /// Lays the live page exactly under its window, once per eye.
-    func place(_ quad:(left:[CGPoint],right:[CGPoint])?,in bounds:CGRect) {
+    /// Synchronizes stereo PairView stack order (far -> near) and aligns each live window cleanly behind Metal glass cutouts.
+    func placeAll(_ placements:[(winID:Int,quad:(left:[CGPoint],right:[CGPoint])?)],in bounds:CGRect) {
         CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
-        if base.frame != bounds {
-            base.frame = bounds; pair.frame = bounds
-            clip.frame = CGRect(x:0,y:0,width:bounds.width/2,height:bounds.height)
+        if base.frame != bounds { base.frame = bounds }
+        for (winID,_) in placements {
+            if let surf = surfaces[winID] { base.bringSubviewToFront(surf.pair) }
         }
-        guard live != nil, let quad else { sheet.isHidden = true; return }
-        let from = Self.points.map { V2(Float(Self.edge+Self.size.width*CGFloat($0.x)),Float(Self.edge+Self.size.height*CGFloat($0.y))) }
-        guard let h = homography(from,quad.left.map { V2(Float($0.x),Float($0.y)) }) else { sheet.isHidden = true; return }
-        var t = CATransform3DIdentity
-        t.m11 = h[0]; t.m21 = h[1]; t.m41 = h[2]; t.m12 = h[3]; t.m22 = h[4]; t.m42 = h[5]; t.m14 = h[6]; t.m24 = h[7]
-        sheet.layer.transform = t
-        let n = CGFloat(quad.left.count)
-        let dx = zip(quad.left,quad.right).map { $1.x-$0.x }.reduce(0,+)/n, dy = zip(quad.left,quad.right).map { $1.y-$0.y }.reduce(0,+)/n
-        (pair.layer as? CAReplicatorLayer)?.instanceTransform = CATransform3DMakeTranslation(dx,dy,0)
-        sheet.isHidden = false
+        let placedSet = Set(placements.map(\.winID))
+        for (winID,surf) in surfaces where !placedSet.contains(winID) {
+            surf.sheet.isHidden = true
+        }
+        for (winID,quad) in placements {
+            guard let surf = surfaces[winID] else { continue }
+            if surf.pair.frame != bounds {
+                surf.pair.frame = bounds
+                surf.clip.frame = CGRect(x:0,y:0,width:bounds.width/2,height:bounds.height)
+            }
+            guard surf.live, let quad else { surf.sheet.isHidden = true; continue }
+            let sz = surf.boundsSize
+            let from = Self.points.map { V2(Float(Self.edge+sz.width*CGFloat($0.x)),Float(Self.edge+sz.height*CGFloat($0.y))) }
+            guard let h = homography(from,quad.left.map { V2(Float($0.x),Float($0.y)) }) else { surf.sheet.isHidden = true; continue }
+            var t = CATransform3DIdentity
+            t.m11 = h[0]; t.m21 = h[1]; t.m41 = h[2]; t.m12 = h[3]; t.m22 = h[4]; t.m42 = h[5]; t.m14 = h[6]; t.m24 = h[7]
+            surf.sheet.layer.transform = t
+            let n = CGFloat(quad.left.count)
+            let dx = zip(quad.left,quad.right).map { $1.x-$0.x }.reduce(0,+)/n
+            let dy = zip(quad.left,quad.right).map { $1.y-$0.y }.reduce(0,+)/n
+            (surf.pair.layer as? CAReplicatorLayer)?.instanceTransform = CATransform3DMakeTranslation(dx,dy,0)
+            surf.sheet.isHidden = false
+        }
     }
-    /// Corners and edge middles, 0...1 from the top left.
+
     static let points:[V2] = [V2(0,0),V2(0.5,0),V2(1,0),V2(1,0.5),V2(1,1),V2(0.5,1),V2(0,1),V2(0,0.5)]
 
-    // Navigation.
-    private func id(of v:WKWebView) -> Int? { pages.first { $0.value.view === v }?.key }
-    private func title(_ v:WKWebView,_ t:String) { if let i = id(of:v) { pages[i]?.title = t } }
+    // Navigation & In-App Policy.
+    private func key(of v:WKWebView) -> TabKey? { tabs.first { $0.value.view === v }?.key }
+    private func setTitle(_ v:WKWebView,_ t:String) { if let k = key(of:v) { tabs[k]?.title = t } }
+
     private static func isBlankWhite(_ image:CGImage) -> Bool {
         let w = 8, h = 6
         var px = [UInt8](repeating:0,count:w*h*4)
@@ -155,42 +424,66 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         let n = Double(w*h), mean = sum/n, variance = max(0,sq/n-mean*mean)
         return mean > 0.96 && variance < 0.002
     }
+
     func webView(_ v:WKWebView,didStartProvisionalNavigation n:WKNavigation!) {
-        if let i = id(of:v) { pages[i]?.loaded = false; pages[i]?.title = "Loading" }
+        if let k = key(of:v) { tabs[k]?.loaded = false; tabs[k]?.title = "Loading" }
     }
     func webView(_ v:WKWebView,didFinish n:WKNavigation!) {
-        if let i = id(of:v) { pages[i]?.loaded = true }
+        if let k = key(of:v) {
+            tabs[k]?.loaded = true
+            if let u = v.url { tabs[k]?.url = u }
+            if tabs[k]?.muted == true { v.evaluateJavaScript("window.__cozzy&&__cozzy.mute(true)") { _,_ in } }
+        }
         let name = v.url?.host?.replacingOccurrences(of:"www.",with:"").replacingOccurrences(of:"m.youtube",with:"youtube")
-        title(v,name ?? id(of:v).flatMap { site($0)?.rawValue.capitalized } ?? "")
+        let cleanTitle = (v.title?.trimmingCharacters(in:.whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : String($0.prefix(24)) }
+        setTitle(v,name ?? cleanTitle ?? key(of:v).flatMap { tabs[$0]?.site.rawValue.capitalized } ?? "")
     }
     func webView(_ v:WKWebView,didFailProvisionalNavigation n:WKNavigation!,withError e:Error) {
         guard (e as NSError).code != NSURLErrorCancelled else { return }
-        title(v,"Could not open. Check the internet"); Report.shared.note("page did not open, code \((e as NSError).code)")
+        setTitle(v,"Could not open")
+        Report.shared.note("page did not open, code \((e as NSError).code)")
     }
-    func webViewWebContentProcessDidTerminate(_ v:WKWebView) { Report.shared.note("a page was closed by iOS to save memory"); title(v,"Page stopped. Press home") }
+    func webViewWebContentProcessDidTerminate(_ v:WKWebView) {
+        Report.shared.note("a page was reset by iOS to save memory")
+        setTitle(v,"Reloading...")
+        v.reload()
+    }
     func webView(_ v:WKWebView,decidePolicyFor a:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
-        let scheme = a.request.url?.scheme?.lowercased() ?? ""
-        decisionHandler(["https","http","about","blob","data"].contains(scheme) ? .allow : .cancel)
+        let isDesktop = key(of:v).flatMap { tabs[$0]?.desktop } ?? true
+        guard let url = a.request.url else { decisionHandler(.cancel); return }
+        guard let safe = inAppURL(url,desktop:isDesktop) else { decisionHandler(.cancel); return }
+        if safe != url && a.targetFrame?.isMainFrame != false {
+            v.load(URLRequest(url:safe))
+            decisionHandler(.cancel)
+            return
+        }
+        // Raw +2 (_WKNavigationActionPolicyAllowWithoutTryingAppLink) keeps Universal Links inside Cozzy AR instead of launching external YouTube/streaming apps.
+        let stayInApp = WKNavigationActionPolicy(rawValue:WKNavigationActionPolicy.allow.rawValue + 2) ?? .allow
+        decisionHandler(stayInApp)
     }
-    // Links that ask for a new window open here. Pop-ups without a tap are ignored.
     func webView(_ v:WKWebView,createWebViewWith c:WKWebViewConfiguration,for a:WKNavigationAction,windowFeatures f:WKWindowFeatures) -> WKWebView? {
-        if a.navigationType == .linkActivated, a.request.url?.scheme == "https" { v.load(a.request) }
+        let isDesktop = key(of:v).flatMap { tabs[$0]?.desktop } ?? true
+        if let rawURL = a.request.url, let safe = inAppURL(rawURL,desktop:isDesktop) {
+            v.load(URLRequest(url:safe))
+        }
         return nil
     }
+
     private final class Relay: NSObject, WKScriptMessageHandler {
         weak var to:Web?
         init(_ w:Web) { to = w }
         func userContentController(_ c:WKUserContentController,didReceive m:WKScriptMessage) { to?.userContentController(c,didReceive:m) }
     }
     func userContentController(_ c:WKUserContentController,didReceive m:WKScriptMessage) {
-        guard m.body as? String == "keys", let v = m.webView, let i = id(of:v), i == live else { return }
-        wantsKeys?(i)
+        guard m.body as? String == "keys", let v = m.webView, let k = key(of:v) else { return }
+        wantsKeys?(k.win)
     }
 
     private static func shelf(_ name:String,_ links:[(String,String)]) -> String {
-        "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>*{box-sizing:border-box}body{margin:0;padding:20px;background:radial-gradient(circle at 20% 0%,#23293a 0%,#12141a 70%);color:#fff;font:600 18px -apple-system}h1{font-size:28px;letter-spacing:-0.02em;margin:2px 4px 14px;color:#f5f7ff}div{display:grid;grid-template-columns:1fr 1fr;gap:12px}a{display:flex;align-items:center;justify-content:center;text-align:center;min-height:78px;padding:10px;border-radius:18px;background:linear-gradient(180deg,rgba(255,255,255,0.13),rgba(255,255,255,0.06));border:1px solid rgba(255,255,255,0.16);color:#fff;text-decoration:none}</style><h1>\(name)</h1><div>" + links.map { "<a href='\($0.1.replacingOccurrences(of:"&",with:"&amp;"))'>\($0.0)</a>" }.joined()+"</div>"
+        "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><style>*{box-sizing:border-box}body{margin:0;padding:34px;background:radial-gradient(circle at 20% 0%,#23293a 0%,#12141a 70%);color:#fff;font:600 24px -apple-system}h1{font-size:40px;letter-spacing:-0.02em;margin:4px 8px 24px;color:#f5f7ff}div{display:grid;grid-template-columns:1fr 1fr;gap:20px}a{display:flex;align-items:center;justify-content:center;text-align:center;min-height:140px;padding:18px;border-radius:26px;background:linear-gradient(180deg,rgba(255,255,255,0.13),rgba(255,255,255,0.06));border:1px solid rgba(255,255,255,0.16);color:#fff;text-decoration:none}</style><h1>\(name)</h1><div>" + links.map { "<a href='\($0.1.replacingOccurrences(of:"&",with:"&amp;"))'>\($0.0)</a>" }.joined()+"</div>"
     }
-    /// Turns hand clicks into page clicks, also inside embedded players.
+
+    /// Translates reticle clicks, scrolls, text fill, mute, and external-app link neutralization inside web pages.
     private static let script = """
     (() => {
       if (window.__cozzy) return;
@@ -210,10 +503,26 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
           } catch (_) {}
         }
       };
+      const resolveExternal = href => {
+        if (!href) return null;
+        if (href.startsWith('intent://')) {
+          const raw = href.slice(9).split('#')[0];
+          return raw ? ('https://' + raw) : null;
+        }
+        if (href.startsWith('youtube://')) return 'https://www.youtube.com/' + href.slice(10);
+        if (href.startsWith('vnd.youtube://')) return 'https://www.youtube.com/' + href.slice(14);
+        return null;
+      };
       const api = {
         tap(x,y) {
           const e = find(x,y); if (!e) return;
           if (e.tagName === 'IFRAME') { into(e,{act:'tap'},x,y); return; }
+          const anchor = e.tagName === 'A' ? e : (e.closest && e.closest('a[href]'));
+          if (anchor) {
+            if (anchor.target === '_blank') anchor.target = '_self';
+            const inApp = resolveExternal(anchor.href);
+            if (inApp) { location.assign(inApp); return; }
+          }
           const o = {bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0};
           const p = Object.assign({pointerId:1,pointerType:'touch',isPrimary:true},o);
           e.dispatchEvent(new PointerEvent('pointerdown',p)); e.dispatchEvent(new MouseEvent('mousedown',o));
@@ -240,8 +549,12 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
           const now = v.find(a => !a.paused && !a.ended);
           if (now) { now.pause(); return; }
           v.sort((a,b) => b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight);
-          if (v[0]) { v[0].playsInline = true; v[0].muted = false; const p = v[0].play(); if (p) p.catch(() => {}); return; }
+          if (v[0]) { v[0].playsInline = true; const p = v[0].play(); if (p) p.catch(() => {}); return; }
           frames({act:'play'});
+        },
+        mute(m) {
+          for (const v of document.querySelectorAll('video,audio')) v.muted = !!m;
+          frames({act:'mute',m:!!m});
         },
         fill(t) {
           const e = focused();
@@ -264,7 +577,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         if (!m || m.__cozzy !== 1 || e.source !== window.parent || window === window.top) return;
         e.stopImmediatePropagation();
         if (m.act === 'tap') api.tap(m.x,m.y); if (m.act === 'scroll') api.scroll(m.x,m.y,m.dx,m.dy);
-        if (m.act === 'play') api.play(); if (m.act === 'fill') api.fill(m.t); },true);
+        if (m.act === 'play') api.play(); if (m.act === 'mute') api.mute(m.m); if (m.act === 'fill') api.fill(m.t); },true);
     })();
     """
 }

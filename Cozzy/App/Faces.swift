@@ -18,11 +18,38 @@ import UIKit
         return Win(id:Desk.dockID,kind:.launcher,half:V2(0.32,0.20),spots:spots,view:nil)
     }()
 
-    static let screenHalf = V2(0.38,0.25), screenView = Area(c:V2(0,-0.025),h:V2(0.36,0.2025))
-    private static func small(_ id:String,_ x:Float) -> Spot { Spot(id:id,c:V2(x,0.213),h:V2(0.021,0.021)) }
-    static let web:[Spot] = [small("back",-0.338),small("home",-0.288),Spot(id:"address",c:V2(-0.076,0.213),h:V2(0.180,0.021)),
-                             small("play",0.136),small("type",0.186),small("cinema",0.236),small("close",0.338)]
-    static let pc:[Spot] = [small("up",0.036),small("down",0.086),small("right",0.136),small("type",0.186),small("cinema",0.236),small("close",0.338)]
+    static let screenHalf = V2(0.38,0.272), screenView = Area(c:V2(0,-0.044),h:V2(0.36,0.2025))
+    private static func tabSpot(_ id:String,_ x:Float,_ hx:Float = 0.020) -> Spot { Spot(id:id,c:V2(x,0.244),h:V2(hx,0.017)) }
+    private static func ctlSpot(_ id:String,_ x:Float,_ hx:Float = 0.019) -> Spot { Spot(id:id,c:V2(x,0.196),h:V2(hx,0.018)) }
+    private static func pcSpot(_ id:String,_ x:Float,_ hx:Float = 0.020) -> Spot { Spot(id:id,c:V2(x,0.220),h:V2(hx,0.021)) }
+
+    static let web:[Spot] = [
+        tabSpot("tabprev",-0.340,0.018),
+        tabSpot("tab0",-0.232,0.082),
+        tabSpot("tab1",-0.058,0.082),
+        tabSpot("tab2",0.116,0.082),
+        tabSpot("newtab",0.228,0.020),
+        tabSpot("newwin",0.280,0.020),
+        tabSpot("close",0.338,0.020),
+        ctlSpot("back",-0.338),
+        ctlSpot("home",-0.292),
+        ctlSpot("address",-0.116,0.148),
+        ctlSpot("desktop",0.064,0.022),
+        ctlSpot("mute",0.114),
+        ctlSpot("play",0.162),
+        ctlSpot("type",0.210),
+        ctlSpot("closetab",0.270,0.024),
+        ctlSpot("cinema",0.338),
+    ]
+    static let pc:[Spot] = [
+        pcSpot("gamepad",-0.020,0.056),
+        pcSpot("up",0.062),
+        pcSpot("down",0.110),
+        pcSpot("right",0.158),
+        pcSpot("type",0.208,0.022),
+        pcSpot("cinema",0.260,0.022),
+        pcSpot("close",0.338,0.022),
+    ]
 
     static let memoryHalf = V2(0.25,0.20)
     static let memory:[Spot] = (0..<12).map { Spot(id:"card\($0)",c:V2(-0.165+0.11*Float($0%4),0.085-0.100*Float($0/4)),h:V2(0.049,0.045)) } + [
@@ -31,19 +58,38 @@ import UIKit
     static let games:[Spot] = [Spot(id:"bubbles",c:V2(-0.112,-0.088),h:V2(0.102,0.034)),Spot(id:"memory",c:V2(0.112,-0.088),h:V2(0.102,0.034)),
                                Spot(id:"close",c:V2(0.212,0.112),h:V2(0.022,0.022))]
 
-    static let keyHalf = V2(0.27,0.158)
+    static let keyHalf = V2(0.295,0.172)
     static let keys:[Spot] = {
         var out:[Spot] = []
         for (r,line) in ["1234567890","qwertyuiop","asdfghjkl","zxcvbnm"].enumerated() {
             let n = Float(line.count)
-            for (i,k) in line.enumerated() { out.append(Spot(id:String(k),c:V2((Float(i)-(n-1)/2)*0.051-(r == 3 ? 0.026 : 0),0.070-0.048*Float(r)),h:V2(0.0235,0.0215))) }
+            for (i,k) in line.enumerated() { out.append(Spot(id:String(k),c:V2((Float(i)-(n-1)/2)*0.054-(r == 3 ? 0.026 : 0),0.072-0.048*Float(r)),h:V2(0.0245,0.0215))) }
         }
-        out.append(Spot(id:"erase",c:V2(0.190,-0.074),h:V2(0.050,0.0215)))
-        for (i,k) in [".","/","-"].enumerated() { out.append(Spot(id:k,c:V2(-0.2295+0.051*Float(i),-0.122),h:V2(0.0235,0.0215))) }
-        out.append(Spot(id:"space",c:V2(-0.010,-0.122),h:V2(0.088,0.0215)))
-        out.append(Spot(id:"go",c:V2(0.136,-0.122),h:V2(0.052,0.0215)))
-        out.append(Spot(id:"close",c:V2(0.224,-0.122),h:V2(0.029,0.0215)))
-        out.append(Spot(id:"clear",c:V2(0.220,0.121),h:V2(0.036,0.019)))
+        out.append(Spot(id:"erase",c:V2(0.212,-0.072),h:V2(0.048,0.0215)))
+        out.append(Spot(id:"shift",c:V2(-0.244,-0.122),h:V2(0.034,0.0215)))
+        out.append(Spot(id:"Esc",c:V2(-0.176,-0.122),h:V2(0.026,0.0215)))
+        for (i,k) in [".","/","-"].enumerated() { out.append(Spot(id:k,c:V2(-0.120+0.052*Float(i),-0.122),h:V2(0.023,0.0215))) }
+        out.append(Spot(id:"space",c:V2(0.068,-0.122),h:V2(0.056,0.0215)))
+        out.append(Spot(id:"go",c:V2(0.160,-0.122),h:V2(0.032,0.0215)))
+        out.append(Spot(id:"fn",c:V2(0.218,-0.122),h:V2(0.022,0.0215)))
+        out.append(Spot(id:"close",c:V2(0.268,-0.122),h:V2(0.022,0.0215)))
+        out.append(Spot(id:"clear",c:V2(0.240,0.126),h:V2(0.040,0.019)))
+        return out
+    }()
+
+    static let pcKeys:[Spot] = {
+        func row(_ ids:[String],y:Float,hx:Float) -> [Spot] {
+            let n = Float(ids.count)
+            let pitch = min(0.078,0.52/max(1,n-1))
+            return ids.enumerated().map { i,id in Spot(id:id,c:V2((Float(i)-(n-1)/2)*pitch,y),h:V2(hx,0.0215)) }
+        }
+        var out:[Spot] = []
+        out += row(["Esc","Tab","Win","WinTab","AltTab","AltEnter","Del"],y:0.072,hx:0.035)
+        out += row(["F1","F2","F3","F4","F5","F6","Home","End"],y:0.024,hx:0.030)
+        out += row(["F7","F8","F9","F10","F11","F12","PgUp","PgDn"],y:-0.024,hx:0.030)
+        out += row(["CtrlA","CtrlC","CtrlV","CtrlZ","AltF4","Left","Up","Down","Right"],y:-0.072,hx:0.026)
+        out += row(["VolDown","Mute","VolUp","PlayPause","space","go","fn","close"],y:-0.122,hx:0.030)
+        out.append(Spot(id:"clear",c:V2(0.240,0.126),h:V2(0.040,0.019)))
         return out
     }()
 
@@ -54,7 +100,6 @@ import UIKit
         func box(_ s:Spot) -> CGRect {
             let c = at(s.c); return CGRect(x:c.x-CGFloat(s.h.x)*scale,y:c.y-CGFloat(s.h.y)*scale,width:CGFloat(s.h.x*2)*scale,height:CGFloat(s.h.y*2)*scale)
         }
-        /// `height` is the letter size in metres.
         func text(_ t:String,_ height:Float,_ weight:UIFont.Weight,_ alpha:CGFloat,in r:CGRect,_ align:NSTextAlignment = .center) {
             let style = NSMutableParagraphStyle(); style.alignment = align; style.lineBreakMode = .byTruncatingTail
             let font = UIFont.systemFont(ofSize:CGFloat(height)*scale,weight:weight)
@@ -68,12 +113,16 @@ import UIKit
             let r = box(s); UIColor(white:1,alpha:alpha).setFill()
             UIBezierPath(roundedRect:r,cornerRadius:min(r.width,r.height)/2*round).fill()
         }
+        func pill(_ s:Spot,color:UIColor,round:CGFloat = 1) {
+            let r = box(s); color.setFill()
+            UIBezierPath(roundedRect:r,cornerRadius:min(r.width,r.height)/2*round).fill()
+        }
         func icon(_ name:String,_ height:Float,at c:CGPoint,_ alpha:CGFloat = 1) {
             let config = UIImage.SymbolConfiguration(pointSize:CGFloat(height)*scale,weight:.semibold)
             guard let i = UIImage(systemName:name,withConfiguration:config)?.withTintColor(UIColor(white:1,alpha:alpha),renderingMode:.alwaysOriginal) else { return }
             i.draw(in:CGRect(x:c.x-i.size.width/2,y:c.y-i.size.height/2,width:i.size.width,height:i.size.height))
         }
-        func button(_ s:Spot,_ name:String,on:Bool = false) { pill(s,on ? 0.42 : 0.13); let r = box(s); icon(name,s.h.y*0.98,at:CGPoint(x:r.midX,y:r.midY)) }
+        func button(_ s:Spot,_ name:String,on:Bool = false) { pill(s,on ? 0.42 : 0.13); let r = box(s); icon(name,s.h.y*0.95,at:CGPoint(x:r.midX,y:r.midY)) }
     }
     static func paint(_ half:V2,_ draw:(Brush)->Void) -> CGContext? {
         let scale = CGFloat(1900)
@@ -86,7 +135,6 @@ import UIKit
 
     static func drawDock(hint:String,mood:Float,clock:String = "") -> CGContext? {
         paint(dock.half) { b in
-            // Subtle dark translucent tray keeps icons crisp even when opened in front of live video.
             let tray = CGRect(x:18,y:16,width:CGFloat(b.ctx.width)-36,height:CGFloat(b.ctx.height)-110)
             UIColor(red:0.05,green:0.06,blue:0.09,alpha:0.56).setFill()
             UIBezierPath(roundedRect:tray,cornerRadius:76).fill()
@@ -121,12 +169,49 @@ import UIKit
             b.text(line,0.0205,.medium,0.95,in:r.insetBy(dx:16,dy:0))
         }
     }
-    static func drawWeb(_ title:String,cinema:Bool,playing:Bool,paused:Bool = false) -> CGContext? {
+
+    static func drawWeb(_ title:String,tabs:TabDeck?,tabTitles:[Int:String],cinema:Bool,desktop:Bool,muted:Bool,paused:Bool = false) -> CGContext? {
         paint(screenHalf) { b in
-            let icons = ["back":"chevron.left","home":"house.fill","play":"playpause.fill","type":"keyboard","cinema":"tv","close":"xmark"]
+            let visible = tabs?.visible(maxVisible:3) ?? []
+            let total = tabs?.count ?? 1
             for s in web {
-                if s.id == "address" { b.pill(s,0.13); b.text(title,0.0205,.medium,0.95,in:b.box(s).insetBy(dx:24,dy:0)) }
-                else if let i = icons[s.id] { b.button(s,i,on:s.id == "cinema" && cinema) }
+                if s.id == "tabprev" {
+                    let on = (tabs?.hasPrevScroll ?? false) || total > 1
+                    b.pill(s,on ? 0.16 : 0.06)
+                    if total > 3 { b.text("\(total)",0.0155,.bold,0.95,in:b.box(s)) }
+                    else { let r = b.box(s); b.icon("chevron.left.2",0.014,at:CGPoint(x:r.midX,y:r.midY),on ? 0.92 : 0.35) }
+                    continue
+                }
+                if s.id.hasPrefix("tab"), let slot = Int(s.id.dropFirst(3)) {
+                    if let item = visible.first(where:{ $0.slot == slot }) {
+                        let label = tabTitles[item.tab.id] ?? item.tab.title
+                        b.pill(s,color:item.active ? UIColor(red:0.22,green:0.46,blue:0.86,alpha:0.78) : UIColor(white:1,alpha:0.10))
+                        b.text(label,0.0165,item.active ? .semibold : .medium,item.active ? 1 : 0.72,in:b.box(s).insetBy(dx:16,dy:0))
+                    } else {
+                        b.pill(s,0.04)
+                    }
+                    continue
+                }
+                switch s.id {
+                case "newtab": b.button(s,"plus",on:false)
+                case "newwin": b.button(s,"macwindow.badge.plus",on:false)
+                case "close": b.button(s,"xmark",on:false)
+                case "back": b.button(s,"chevron.left",on:false)
+                case "home": b.button(s,"house.fill",on:false)
+                case "address":
+                    b.pill(s,0.13)
+                    let prefix = desktop ? "Desktop · " : "Mobile · "
+                    b.text(prefix+title,0.0185,.medium,0.95,in:b.box(s).insetBy(dx:20,dy:0))
+                case "desktop": b.button(s,desktop ? "desktopcomputer" : "iphone",on:desktop)
+                case "mute": b.button(s,muted ? "speaker.slash.fill" : "speaker.wave.2.fill",on:muted)
+                case "play": b.button(s,"playpause.fill",on:false)
+                case "type": b.button(s,"keyboard",on:false)
+                case "closetab":
+                    b.pill(s,total > 1 ? 0.16 : 0.06)
+                    b.text("Tab ×",0.0155,.semibold,total > 1 ? 0.95 : 0.35,in:b.box(s))
+                case "cinema": b.button(s,"tv",on:cinema)
+                default: break
+                }
             }
             if paused {
                 let c = b.at(screenView.c), w = CGFloat(screenView.h.x*2)*b.scale, h = CGFloat(screenView.h.y*2)*b.scale
@@ -134,19 +219,28 @@ import UIKit
                 UIColor(red:0.08,green:0.09,blue:0.12,alpha:0.96).setFill()
                 UIBezierPath(roundedRect:card,cornerRadius:20).fill()
                 b.icon("pause.circle.fill",0.068,at:b.at(screenView.c+V2(0,0.036)),0.82)
-                b.text("Paused",0.032,.semibold,0.94,y:screenView.c.y-0.028)
-                b.text("Press ✕ or Touchpad to resume",0.021,.medium,0.68,y:screenView.c.y-0.068)
+                b.text("Sleeping tab (memory saver)",0.028,.semibold,0.94,y:screenView.c.y-0.028)
+                b.text("Press ✕ or Touchpad to wake",0.020,.medium,0.68,y:screenView.c.y-0.068)
             }
         }
     }
-    static func drawPc(_ title:String,cinema:Bool,right:Bool) -> CGContext? {
+
+    static func drawPc(_ title:String,cinema:Bool,gameMode:Bool) -> CGContext? {
         paint(screenHalf) { b in
             let icons = ["up":"chevron.up","down":"chevron.down","right":"contextualmenu.and.cursorarrow","type":"keyboard","cinema":"tv","close":"xmark"]
-            for s in pc { if let i = icons[s.id] { b.button(s,i,on:(s.id == "cinema" && cinema) || (s.id == "right" && right)) } }
-            let l = b.at(V2(-0.355,0.234))
-            b.text(title,0.0215,.semibold,0.95,in:CGRect(x:l.x,y:l.y,width:CGFloat(0.36)*b.scale,height:CGFloat(0.042)*b.scale),.left)
+            for s in pc {
+                if s.id == "gamepad" {
+                    b.pill(s,color:gameMode ? UIColor(red:0.12,green:0.65,blue:0.38,alpha:0.92) : UIColor(white:1,alpha:0.14))
+                    b.text(gameMode ? "Gamepad ON" : "Gamepad",0.017,.bold,1,in:b.box(s))
+                } else if let i = icons[s.id] {
+                    b.button(s,i,on:(s.id == "cinema" && cinema))
+                }
+            }
+            let l = b.at(V2(-0.355,0.242))
+            b.text(title,0.020,.semibold,0.95,in:CGRect(x:l.x,y:l.y,width:CGFloat(0.265)*b.scale,height:CGFloat(0.042)*b.scale),.left)
         }
     }
+
     static func drawPcHelp(_ lines:[String]) -> CGContext? {
         paint(screenView.h) { b in
             UIColor(white:0.06,alpha:1).setFill(); b.ctx.fill(CGRect(x:0,y:0,width:b.ctx.width,height:b.ctx.height))
@@ -154,27 +248,42 @@ import UIKit
             for (i,l) in lines.enumerated() { b.text(l,i == 0 ? 0.034 : 0.025,i == 0 ? .bold : .medium,i == 0 ? 1 : 0.85,y:0.015-0.048*Float(i)) }
         }
     }
-    static func drawKeyboard(_ typed:String,hint:String) -> CGContext? {
+
+    static func drawKeyboard(_ typed:String,hint:String,layer:Int = 0,shifted:Bool = false) -> CGContext? {
         paint(keyHalf) { b in
-            let at = b.at(V2(-0.032,0.121))
-            b.text(typed.isEmpty ? hint : typed+"|",0.028,.medium,typed.isEmpty ? 0.6 : 1,in:CGRect(x:24,y:at.y-30,width:CGFloat(0.42)*b.scale,height:60))
-            for s in keys {
+            let at = b.at(V2(-0.040,0.126))
+            b.text(typed.isEmpty ? hint : typed+"|",0.026,.medium,typed.isEmpty ? 0.62 : 1,in:CGRect(x:24,y:at.y-30,width:CGFloat(0.46)*b.scale,height:60),.left)
+            let layout = layer == 1 ? pcKeys : keys
+            let shortNames:[String:String] = [
+                "WinTab":"Win+Tab","AltTab":"Alt+Tab","AltEnter":"Alt+Ent","AltF4":"Alt+F4",
+                "CtrlA":"^A","CtrlC":"^C","CtrlV":"^V","CtrlZ":"^Z",
+                "Left":"◀","Right":"▶","Up":"▲","Down":"▼",
+                "VolDown":"Vol-","VolUp":"Vol+","PlayPause":"▶/❚❚","clear":"Clear"
+            ]
+            for s in layout {
                 if s.id == "clear" {
                     b.pill(s,typed.isEmpty ? 0.08 : 0.24,round:0.7)
-                    b.text("Clear",0.017,.semibold,typed.isEmpty ? 0.4 : 0.95,in:b.box(s))
+                    b.text("Clear",0.016,.semibold,typed.isEmpty ? 0.4 : 0.95,in:b.box(s))
                     continue
                 }
-                b.pill(s,s.id == "go" ? 0.40 : 0.15,round:0.55)
+                let isAccent = s.id == "go" || (s.id == "shift" && shifted) || (s.id == "fn" && layer == 1)
+                b.pill(s,color:isAccent ? UIColor(red:0.22,green:0.50,blue:0.92,alpha:0.62) : UIColor(white:1,alpha:0.15),round:0.55)
                 let r = b.box(s)
                 switch s.id {
-                case "erase": b.icon("delete.left.fill",0.024,at:CGPoint(x:r.midX,y:r.midY))
-                case "close": b.icon("xmark",0.020,at:CGPoint(x:r.midX,y:r.midY))
-                case "space","go": b.text(s.id == "go" ? "Go" : "space",0.022,.semibold,0.95,in:r)
-                default: b.text(s.id,0.028,.semibold,1,in:r)
+                case "erase": b.icon("delete.left.fill",0.022,at:CGPoint(x:r.midX,y:r.midY))
+                case "close": b.icon("xmark",0.019,at:CGPoint(x:r.midX,y:r.midY))
+                case "shift": b.icon(shifted ? "shift.fill" : "shift",0.021,at:CGPoint(x:r.midX,y:r.midY))
+                case "go": b.text(layer == 1 ? "Enter" : "Go",0.020,.semibold,0.98,in:r)
+                case "fn": b.text(layer == 1 ? "ABC" : "PC",0.018,.bold,0.98,in:r)
+                case "space": b.text("space",0.019,.semibold,0.95,in:r)
+                default:
+                    let raw = shortNames[s.id] ?? (shifted && s.id.count == 1 ? s.id.uppercased() : s.id)
+                    b.text(raw,raw.count > 2 ? 0.0155 : 0.025,.semibold,1,in:r)
                 }
             }
         }
     }
+
     static func drawGames(playing:Bool,score:Int,left:Int,best:Int,streak:Int = 0,bestStreak:Int = 0) -> CGContext? {
         paint(gamesHalf) { b in
             b.text(playing ? "\(left)" : "Games",0.050,.bold,1,y:0.095)
@@ -190,6 +299,7 @@ import UIKit
             }
         }
     }
+
     static let pictures = ["heart.fill","star.fill","moon.fill","bolt.fill","leaf.fill","flame.fill"]
     static let tints = [rgb(255,92,120),rgb(255,200,70),rgb(150,140,255),rgb(80,190,255),rgb(90,214,130),rgb(255,140,66)]
     static func drawMemory(_ m:Memory) -> CGContext? {

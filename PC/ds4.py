@@ -1,4 +1,4 @@
-"""Zero-dependency Windows USB HID reader and packet encoder for Sony DualShock 4 (VID 0x054C)."""
+"""Zero-dependency Windows USB & Bluetooth HID reader and packet encoder for Sony DualShock 4 (VID 0x054C)."""
 import ctypes as c
 import sys
 import time
@@ -20,39 +20,54 @@ _DPAD_MAP = {
 
 
 def parse_ds4_report(data):
-    """Decodes one 64-byte DualShock 4 USB HID report (0x01) into a Cozzy PAD packet."""
-    if not data or len(data) < 43 or data[0] != 0x01:
+    """Decodes one DualShock 4 USB (0x01) or Bluetooth (0x11) HID report into a Cozzy PAD packet."""
+    if not data or len(data) < 10:
         return None
-    lx = (data[1] - 127.5) / 127.5
-    ly = (127.5 - data[2]) / 127.5
-    rx = (data[3] - 127.5) / 127.5
-    ry = (127.5 - data[4]) / 127.5
+    if data[0] == 0x01:
+        off = 0
+        if len(data) < 10:
+            return None
+    elif data[0] == 0x11:
+        off = 2
+        if len(data) < 45:
+            return None
+    else:
+        return None
 
-    dx, dy = _DPAD_MAP.get(data[5] & 0x0F, (0, 0))
-    l2 = data[8] / 255.0
-    r2 = data[9] / 255.0
+    lx = (data[off + 1] - 127.5) / 127.5
+    ly = (127.5 - data[off + 2]) / 127.5
+    rx = (data[off + 3] - 127.5) / 127.5
+    ry = (127.5 - data[off + 4]) / 127.5
 
-    t1_down = (data[35] & 0x80) == 0
-    t1x = ((data[36] | ((data[37] & 0x0F) << 8)) / 1919.0) * 2.0 - 1.0 if t1_down else 0.0
-    t1y = 1.0 - (((((data[37] & 0xF0) >> 4) | (data[38] << 4)) / 942.0) * 2.0) if t1_down else 0.0
+    dx, dy = _DPAD_MAP.get(data[off + 5] & 0x0F, (0, 0))
+    l2 = data[off + 8] / 255.0 if len(data) > off + 9 else (1.0 if (data[off + 6] & 0x04) else 0.0)
+    r2 = data[off + 9] / 255.0 if len(data) > off + 9 else (1.0 if (data[off + 6] & 0x08) else 0.0)
 
-    t2_down = (data[39] & 0x80) == 0
-    t2x = ((data[40] | ((data[41] & 0x0F) << 8)) / 1919.0) * 2.0 - 1.0 if t2_down else 0.0
-    t2y = 1.0 - (((((data[41] & 0xF0) >> 4) | (data[42] << 4)) / 942.0) * 2.0) if t2_down else 0.0
+    has_touch = len(data) >= off + 43
+    t1_down = has_touch and (data[off + 35] & 0x80) == 0
+    t1x = ((data[off + 36] | ((data[off + 37] & 0x0F) << 8)) / 1919.0) * 2.0 - 1.0 if t1_down else 0.0
+    t1y = 1.0 - (((((data[off + 37] & 0xF0) >> 4) | (data[off + 38] << 4)) / 942.0) * 2.0) if t1_down else 0.0
 
+    t2_down = has_touch and (data[off + 39] & 0x80) == 0
+    t2x = ((data[off + 40] | ((data[off + 41] & 0x0F) << 8)) / 1919.0) * 2.0 - 1.0 if t2_down else 0.0
+    t2y = 1.0 - (((((data[off + 41] & 0xF0) >> 4) | (data[off + 42] << 4)) / 942.0) * 2.0) if t2_down else 0.0
+
+    b5, b6, b7 = data[off + 5], data[off + 6], data[off + 7]
     bits = 0
-    if data[5] & 0x20: bits |= 1      # Cross (a)
-    if data[5] & 0x40: bits |= 2      # Circle (b)
-    if data[5] & 0x10: bits |= 4      # Square (x)
-    if data[5] & 0x80: bits |= 8      # Triangle (y)
-    if data[6] & 0x01: bits |= 16     # L1
-    if data[6] & 0x02: bits |= 32     # R1
-    if data[6] & 0x20: bits |= 64     # Options (menu)
-    if data[6] & 0x10: bits |= 128    # Share (options)
-    if data[7] & 0x02: bits |= 256    # Touchpad Click
-    if t1_down:        bits |= 512    # Finger 1 down
-    if t2_down:        bits |= 1024   # Finger 2 down
-    if data[7] & 0x01: bits |= 2048   # PS Home
+    if b5 & 0x20: bits |= 1      # Cross (a)
+    if b5 & 0x40: bits |= 2      # Circle (b)
+    if b5 & 0x10: bits |= 4      # Square (x)
+    if b5 & 0x80: bits |= 8      # Triangle (y)
+    if b6 & 0x01: bits |= 16     # L1
+    if b6 & 0x02: bits |= 32     # R1
+    if b6 & 0x20: bits |= 64     # Options (menu)
+    if b6 & 0x10: bits |= 128    # Share (options)
+    if b7 & 0x02: bits |= 256    # Touchpad Click
+    if t1_down:   bits |= 512    # Finger 1 down
+    if t2_down:   bits |= 1024   # Finger 2 down
+    if b7 & 0x01: bits |= 2048   # PS Home
+    if b6 & 0x40: bits |= 4096   # L3
+    if b6 & 0x80: bits |= 8192   # R3
 
     return f"PAD:{lx:.3f},{ly:.3f},{rx:.3f},{ry:.3f},{dx},{dy},{l2:.2f},{r2:.2f},{t1x:.3f},{t1y:.3f},{t2x:.3f},{t2y:.3f},{bits}"
 
@@ -74,6 +89,18 @@ def find_ds4_paths():
     class HIDD_ATTRIBUTES(c.Structure):
         _fields_ = [("Size", w.DWORD), ("VendorID", w.USHORT), ("ProductID", w.USHORT), ("VersionNumber", w.USHORT)]
 
+    class HIDP_CAPS(c.Structure):
+        _fields_ = [
+            ("Usage", w.USHORT), ("UsagePage", w.USHORT),
+            ("InputReportByteLength", w.USHORT), ("OutputReportByteLength", w.USHORT),
+            ("FeatureReportByteLength", w.USHORT), ("Reserved", w.USHORT * 17),
+            ("NumberLinkCollectionNodes", w.USHORT), ("NumberInputButtonCaps", w.USHORT),
+            ("NumberInputValueCaps", w.USHORT), ("NumberInputDataIndices", w.USHORT),
+            ("NumberOutputButtonCaps", w.USHORT), ("NumberOutputValueCaps", w.USHORT),
+            ("NumberOutputDataIndices", w.USHORT), ("NumberFeatureButtonCaps", w.USHORT),
+            ("NumberFeatureValueCaps", w.USHORT), ("NumberFeatureDataIndices", w.USHORT),
+        ]
+
     setupapi.SetupDiGetClassDevsW.restype = w.HANDLE
     setupapi.SetupDiGetClassDevsW.argtypes = [c.POINTER(GUID), w.LPCWSTR, w.HWND, w.DWORD]
     setupapi.SetupDiEnumDeviceInterfaces.restype = w.BOOL
@@ -86,6 +113,12 @@ def find_ds4_paths():
     kernel32.CloseHandle.argtypes = [w.HANDLE]
     hid.HidD_GetAttributes.restype = w.BOOL
     hid.HidD_GetAttributes.argtypes = [w.HANDLE, c.POINTER(HIDD_ATTRIBUTES)]
+    hid.HidD_GetPreparsedData.restype = w.BOOL
+    hid.HidD_GetPreparsedData.argtypes = [w.HANDLE, c.POINTER(w.LPVOID)]
+    hid.HidD_FreePreparsedData.restype = w.BOOL
+    hid.HidD_FreePreparsedData.argtypes = [w.LPVOID]
+    hid.HidP_GetCaps.restype = c.c_long
+    hid.HidP_GetCaps.argtypes = [w.LPVOID, c.POINTER(HIDP_CAPS)]
 
     guid = GUID()
     hid.HidD_GetHidGuid(c.byref(guid))
@@ -93,7 +126,7 @@ def find_ds4_paths():
     invalid = w.HANDLE(-1).value
     if hinfo == invalid:
         return []
-    paths = []
+    devices = []
     try:
         devif = SP_DEVIF()
         devif.cbSize = c.sizeof(SP_DEVIF)
@@ -108,26 +141,41 @@ def find_ds4_paths():
             c.cast(buf, c.POINTER(w.DWORD))[0] = 8 if c.sizeof(c.c_void_p) == 8 else 6
             if setupapi.SetupDiGetDeviceInterfaceDetailW(hinfo, c.byref(devif), buf, req.value, None, None):
                 path = c.wstring_at(c.addressof(buf) + 4)
-                if "vid_054c" in path.lower():
+                low = path.lower()
+                if "054c" in low:
                     h = kernel32.CreateFileW(path, 0x80000000, 3, None, 3, 0, None)
                     if h != invalid:
                         attr = HIDD_ATTRIBUTES()
                         attr.Size = c.sizeof(HIDD_ATTRIBUTES)
                         if hid.HidD_GetAttributes(h, c.byref(attr)) and attr.VendorID == SONY_VID and attr.ProductID in DS4_PIDS:
-                            paths.append(path)
+                            is_bt = ("bth" in low) or ("00001124" in low)
+                            in_len = 547 if is_bt else 64
+                            pp = w.LPVOID()
+                            if hid.HidD_GetPreparsedData(h, c.byref(pp)):
+                                try:
+                                    caps = HIDP_CAPS()
+                                    if hid.HidP_GetCaps(pp, c.byref(caps)) == 0x00110000 and caps.InputReportByteLength >= 32:
+                                        in_len = int(caps.InputReportByteLength)
+                                        if in_len >= 500:
+                                            is_bt = True
+                                finally:
+                                    hid.HidD_FreePreparsedData(pp)
+                            devices.append((path, is_bt, in_len))
                         kernel32.CloseHandle(h)
     finally:
         setupapi.SetupDiDestroyDeviceInfoList(hinfo)
-    return paths
+    devices.sort(key=lambda item: item[1])
+    return devices
 
 
-def pump_ds4(ws, ended, stop, send_fn=None):
-    """Streams USB DualShock 4 state packets to Cozzy AR cleanly using overlapped HID reads."""
+def pump_ds4(ws, ended, stop, send_fn=None, paused=None):
+    """Streams USB or Bluetooth DualShock 4 state packets to Cozzy AR cleanly using overlapped HID reads."""
     if sys.platform != "win32":
         return
-    paths = find_ds4_paths()
-    if not paths:
+    devices = find_ds4_paths()
+    if not devices:
         return
+    dev_path, is_bt, in_len = devices[0]
 
     kernel32 = c.windll.kernel32
     class OVERLAPPED(c.Structure):
@@ -150,8 +198,8 @@ def pump_ds4(ws, ended, stop, send_fn=None):
     kernel32.CloseHandle.argtypes = [w.HANDLE]
 
     invalid = w.HANDLE(-1).value
-    # FILE_FLAG_OVERLAPPED = 0x40000000 so reads time out cleanly in <= 100 ms on shutdown.
-    h = kernel32.CreateFileW(paths[0], 0x80000000, 3, None, 3, 0x40000000, None)
+    # FILE_FLAG_OVERLAPPED = 0x40000000 so reads time out cleanly in <= 80 ms on shutdown.
+    h = kernel32.CreateFileW(dev_path, 0x80000000, 3, None, 3, 0x40000000, None)
     if h == invalid:
         return
     ev = kernel32.CreateEventW(None, True, False, None)
@@ -159,9 +207,9 @@ def pump_ds4(ws, ended, stop, send_fn=None):
         kernel32.CloseHandle(h)
         return
 
-    print("DualShock 4 USB detected: relaying controls to headset.")
+    print(f"DualShock 4 ({'Bluetooth' if is_bt else 'USB'}) detected: relaying controls to headset.")
     send = send_fn or ws.send
-    buf = (c.c_ubyte * 64)()
+    buf = (c.c_ubyte * max(64, in_len))()
     ov = OVERLAPPED()
     ov.hEvent = ev
     last_pkt = None
@@ -171,7 +219,7 @@ def pump_ds4(ws, ended, stop, send_fn=None):
         while not ended.is_set() and not stop.is_set():
             kernel32.ResetEvent(ev)
             read = w.DWORD()
-            ok = kernel32.ReadFile(h, buf, 64, c.byref(read), c.byref(ov))
+            ok = kernel32.ReadFile(h, buf, len(buf), c.byref(read), c.byref(ov))
             if not ok:
                 err = kernel32.GetLastError()
                 if err != 997:  # ERROR_IO_PENDING
@@ -185,7 +233,9 @@ def pump_ds4(ws, ended, stop, send_fn=None):
                     break
                 if not kernel32.GetOverlappedResult(h, c.byref(ov), c.byref(read), False):
                     break
-            if read.value < 43:
+            if read.value < 10:
+                continue
+            if paused is not None and paused.is_set():
                 continue
             pkt = parse_ds4_report(bytes(buf[:read.value]))
             if not pkt:
@@ -229,4 +279,20 @@ def test():
     # Expected bits: Cross(1) + Options(64) + TouchpadClick(256) + t1_down(512) + t2_down(1024) = 1857
     assert pkt2 == "PAD:0.004,-0.004,0.004,-0.004,-1,0,0.00,1.00,1.000,-1.000,-1.000,1.000,1857", pkt2
     assert parse_ds4_report(b"\x02" * 64) is None
-    print("PASS ds4 packet encoder and edge cases")
+
+    # Bluetooth 0x11 HID report (78 bytes, payload shifted +2 bytes) + L3 (0x40) & R3 (0x80) in b6.
+    bt = bytearray(78)
+    bt[0] = 0x11
+    bt[1] = 0xC0
+    bt[2] = 0x00
+    bt[3:7] = [255, 0, 128, 128]  # off=2 -> LX=+1.0, LY=+1.0
+    bt[7] = 0x40  # Circle (2), hat=0 (Up -> 0, 1)
+    bt[8] = 0x40 | 0x80 | 0x01  # L1(16) + L3(4096) + R3(8192)
+    bt[10] = 255  # full L2
+    bt[37] = 0x81 # finger 1 up
+    bt[41] = 0x82 # finger 2 up
+    bt_pkt = parse_ds4_report(bt)
+    assert bt_pkt is not None, "Bluetooth 0x11 DS4 report must decode instead of returning None"
+    bt_bits = int(bt_pkt.rsplit(",", 1)[1])
+    assert (bt_bits & 2) and (bt_bits & 16) and (bt_bits & 4096) and (bt_bits & 8192), bt_pkt
+    print("PASS ds4 packet encoder and edge cases (USB + Bluetooth 0x11 + L3/R3)")

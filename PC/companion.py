@@ -95,6 +95,7 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
                 ws.close(1008,"Already paired")
                 return
             ended = threading.Event()
+            relay_paused = threading.Event()
             send_lock = threading.Lock()
             def safe_send(payload):
                 with send_lock:
@@ -106,7 +107,11 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
                     from controls import Controls
                     ctl=Controls(mock)
                     try:
-                        for i in range(4): ctl.handle(ws.recv(timeout=3))
+                        while True:
+                            try:
+                                ctl.handle(ws.recv(timeout=0.5))
+                            except TimeoutError:
+                                break
                     finally: ctl.release()
                     return
                 if test:
@@ -118,7 +123,7 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
                     thread.start()
                 if relay_pad and mode == "CONTROL":
                     import ds4
-                    pad_thread = threading.Thread(target=ds4.pump_ds4,args=(ws,ended,stop,safe_send),daemon=True)
+                    pad_thread = threading.Thread(target=ds4.pump_ds4,args=(ws,ended,stop,safe_send,relay_paused),daemon=True)
                     pad_thread.start()
                 if mode=="VR":
                     import stereo
@@ -130,8 +135,8 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
                     if target != expected: raise ValueError("Display changed, restart sharing")
                     print(f"Sharing monitor {monitor}. Press Ctrl+C here to stop.")
                     if mode=="CONTROL":
-                        from controls import Controls, WindowsInput
-                        ctl=Controls(WindowsInput(target))
+                        from controls import Controls, ViGEmGamepad, WindowsInput
+                        ctl=Controls(WindowsInput(target),gamepad=ViGEmGamepad(),relay_paused=relay_paused)
                         inputs=threading.Thread(target=ctl.pump,args=(ws,ended,stop),daemon=True)
                         inputs.start()
                     deadline = time.monotonic()
@@ -201,10 +206,10 @@ def selftest():
         with connect("wss://127.0.0.1:"+str(server.socket.getsockname()[1]),ssl=client,proxy=None) as ws:
             ws.send(token)
             assert ws.recv(timeout=3)=="CONTROL5"
-            for text in ("key:q","hold:1:2","move:3:4","key:z"): ws.send(text)
+            for text in ("hover:10:15","key:q","key:Esc","hold:1:2","move:3:4","key:z"): ws.send(text)
             try: ws.recv(timeout=3)
             except ConnectionClosed: pass
-            assert events==["q",(1,2),2,(3,4),4],events
+            assert events==[(10,15),"q","Esc",(1,2),2,(3,4),4],events
         server.shutdown()
         t.join(2)
     print("PASS paired input loopback and disconnect release")

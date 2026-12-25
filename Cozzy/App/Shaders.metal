@@ -21,7 +21,7 @@ struct Uniforms {
     float4 mood;               // dim, fade in, panel count, bubble count
     float4 reticleDir;         // xyz head-space aim unit vector, w depth in metres
     float4 reticleState;       // alpha, press (0..1), mode (0 air, 1 button, 2 content, 3 move), exitHold (0..1)
-    Panel panel[10];           // far to near
+    Panel panel[12];           // far to near
     Orb orb[8];
 };
 struct Vary { float4 position [[position]]; float2 uv; };
@@ -65,8 +65,8 @@ kernel void soften(texture2d<float> in [[texture(0)]],texture2d<float,access::wr
 
 fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
     texture2d<float> yTex [[texture(0)]],texture2d<float> cTex [[texture(1)]],
-    texture2d<float> soft [[texture(2)]],array<texture2d<float>,10> labels [[texture(6)]],
-    array<texture2d<float>,10> media [[texture(16)]]) {
+    texture2d<float> soft [[texture(2)]],array<texture2d<float>,12> labels [[texture(3)]],
+    array<texture2d<float>,12> media [[texture(15)]]) {
     constexpr sampler s(filter::linear,address::clamp_to_edge);
     constexpr sampler mirror(filter::linear,address::mirrored_repeat);
     constexpr sampler crisp(filter::linear,mip_filter::linear,address::clamp_to_edge);

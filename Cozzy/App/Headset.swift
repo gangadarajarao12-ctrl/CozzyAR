@@ -29,12 +29,12 @@ import SwiftUI
     private var painted:[Int:(key:String,texture:MTLTexture?)] = [:]
     private var pictures:[Int:(key:Int,texture:MTLTexture?)] = [:]
     private var bubbles = Bubbles(), memory = Memory(), memoryCount = 0
-    private var typed = "", typingInto:Int?, address = false
+    private var typed = "", typingInto:Int?, address = false, keyLayer = 0, keyShifted = false
     private let pc = PCLink()
     private var pcStatus = "", pcFrame:CVPixelBuffer?, pcOn = false, pcTries = 0.0
     private var pcOrigin = V3(0,0,0), pcHolding = false, pcHoldAt = V2(0.5,0.5), pcHoldSent = 0.0
     // Controller & ambient state.
-    private var lastHoverID = -1, lastHoverSpot = -1, lastGrabID:Int? = nil
+    private var lastHoverID = -1, lastHoverSpot = -1, lastGrabID:Int? = nil, lastPCPadSent = 0.0, lastPCPadKey = ""
     private var lastPadConnected:Bool? = nil, lastPadLabel = ""
     private var clockText = "", clockAt = -100.0
     private let clockFmt:DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm a"; return f }()
@@ -95,11 +95,13 @@ import SwiftUI
         ar.pause()
         qr.code = nil
         qr.reset()
+        if pcOn { pc.sendGamepadReset(); pc.setRelayPaused(false) }
         web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil
         UIApplication.shared.isIdleTimerDisabled = false
         Report.shared.end()
     }
     private func fresh() {
+        if pcOn { pc.sendGamepadReset(); pc.setRelayPaused(false) }
         web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil; qr.code = nil
         desk = Desk(dock:Faces.dock); padEngine = PadEngine(); anchors = [:]; painted = [:]; pictures = [:]
         bubbles.stop(); typingInto = nil
@@ -200,7 +202,8 @@ import SwiftUI
 
         Report.shared.doing("gamepad")
         let btPad = PadHost.shared.sample()
-        let pcPadFresh = (pcOn && now - pc.pcPadAt < 0.8) ? pc.pcPad : nil
+        let allowPCRelay = !padEngine.pcGameMode
+        let pcPadFresh = (allowPCRelay && pcOn && now - pc.pcPadAt < 0.8) ? pc.pcPad : nil
         let padInput = btPad.connected ? btPad : (pcPadFresh ?? btPad)
         if lastPadConnected != padInput.connected || lastPadLabel != padInput.name {
             lastPadConnected = padInput.connected; lastPadLabel = padInput.name
@@ -268,11 +271,13 @@ import SwiftUI
         case .tap(let id,let spot): click(); tap(id,spot,now)
         case .click(let id,let p):
             click()
-            if web.has(id) { if web.live == id { web.click(id,p) } else { web.activate(id) } }
+            if web.has(id) { web.click(id,p) }
             else if desk[id]?.kind == .pc { pc.command("click",at:p) }
         case .rightClick(let id,let p):
             click()
             if desk[id]?.kind == .pc { pc.command("right",at:p) }
+        case .pcHover(let id,let p):
+            if desk[id]?.kind == .pc { pc.hover(p) }
         case .dragBegan(let id,let p):
             if desk[id]?.kind == .pc { pcHolding = true; pcHoldAt = p; pcHoldSent = now; pc.command("hold",at:p) }
         case .drag(let id,let p,_):
@@ -280,10 +285,7 @@ import SwiftUI
         case .dragEnded(let id,let p):
             if desk[id]?.kind == .pc { pcHolding = false; pc.command("release",at:p) }
         case .scroll(let id,let p,let d):
-            if web.has(id) {
-                if web.live != id { web.activate(id) }
-                web.scroll(id,p,d)
-            }
+            if web.has(id) { web.scroll(id,p,d) }
         case .pcScroll(let id,let p,let cmd):
             if desk[id]?.kind == .pc { pc.command(cmd,at:p) }
         case .grabbed(let id):
@@ -295,14 +297,14 @@ import SwiftUI
         case .shoot(let ray):
             if bubbles.shoot(head.p,ray,at:now) { pop() }
         case .playPause:
-            if let id = web.live { click(); web.play(id) }
+            if let id = web.liveFocus ?? desk.apps.last(where:{ $0.kind == .web })?.id { click(); web.play(id) }
         case .back:
             click()
             if let kbd = desk.wins.first(where:{ $0.shown && $0.kind == .keyboard }) {
                 desk.close(kbd.id); typingInto = nil
             } else if desk.wins[0].shown && !desk.following {
                 desk.showDock(false,head:head)
-            } else if let id = web.live {
+            } else if let id = web.liveFocus ?? desk.apps.last(where:{ $0.kind == .web })?.id {
                 if web.canGoBack(id) { web.back(id) }
                 else if let modal = desk.apps.last(where:{ $0.kind == .memory || $0.kind == .bubbles }) { close(modal.id) }
                 else { web.home(id) }
@@ -322,6 +324,21 @@ import SwiftUI
         case .cycleMood:
             click()
             desk.dimGoal = nextMood(desk.dimGoal)
+        case .togglePCGameMode:
+            bump.impactOccurred(intensity:0.80)
+            pc.setRelayPaused(padEngine.pcGameMode)
+            if !padEngine.pcGameMode { pc.sendGamepadReset() }
+            say(padEngine.pcGameMode ? "PC Gamepad Mode ON · Hold Share+Options to return" : "PC Mouse Mode",2.5)
+        case .pcPad(let input):
+            let pkt = input.encodeForPC()
+            if (pkt != lastPCPadKey && now - lastPCPadSent >= 0.015) || (now - lastPCPadSent >= 0.12) {
+                lastPCPadKey = pkt; lastPCPadSent = now
+                pc.sendGamepad(input)
+            }
+        case .pcPadReset:
+            lastPCPadKey = ""
+            pc.sendGamepadReset()
+            pc.setRelayPaused(false)
         case .exit:
             click()
             DispatchQueue.main.async { [weak self] in self?.onExit?() }
@@ -336,8 +353,41 @@ import SwiftUI
         case .launcher: launch(spot)
         case .keyboard: key(spot,id)
         case .web:
-            if web.live != id, spot != "close" { web.activate(id) }
+            if spot != "close" { web.focus(id) }
             switch spot {
+            case "tabprev":
+                desk.change(id) { $0.tabs?.stepVisible(-1) }
+                if let tabID = desk[id]?.tabs?.current?.id { web.selectTab(winID:id,tabID:tabID) }
+            case "tab0","tab1","tab2":
+                if let slot = Int(spot.dropFirst(3)) {
+                    var picked:Int?
+                    desk.change(id) { picked = $0.tabs?.select(slot:slot) }
+                    if let picked { web.selectTab(winID:id,tabID:picked) }
+                }
+            case "newtab":
+                let site = web.site(id) ?? .browser
+                var newID:Int?
+                desk.change(id) { newID = $0.tabs?.add(title:site.rawValue.capitalized,desktop:true) }
+                if let newID { web.addTab(winID:id,tabID:newID,site,desktop:true) }
+            case "newwin":
+                launch((web.site(id) ?? .browser).rawValue)
+            case "closetab":
+                var res:(closed:Int,next:Int?)?
+                desk.change(id) { res = $0.tabs?.closeActive() }
+                if let res {
+                    web.closeTab(winID:id,tabID:res.closed,nextTabID:res.next)
+                    if res.next == nil { close(id) }
+                }
+            case "desktop":
+                web.toggleDesktop(id)
+                desk.change(id) {
+                    if let cur = $0.tabs?.current?.id { $0.tabs?.update(cur) { $0.desktop.toggle() } }
+                }
+            case "mute":
+                web.toggleMute(id)
+                desk.change(id) {
+                    if let cur = $0.tabs?.current?.id { $0.tabs?.update(cur) { $0.muted.toggle() } }
+                }
             case "back": web.back(id)
             case "home": web.home(id)
             case "play": web.play(id)
@@ -348,11 +398,24 @@ import SwiftUI
             }
         case .pc:
             switch spot {
+            case "gamepad":
+                if pcOn {
+                    padEngine.pcGameMode.toggle()
+                    pc.setRelayPaused(padEngine.pcGameMode)
+                    if !padEngine.pcGameMode { pc.sendGamepadReset() }
+                    say(padEngine.pcGameMode ? "PC Gamepad Mode ON · Hold Share+Options to return" : "PC Mouse Mode",2.5)
+                } else {
+                    say("Scan QR code on PC first",2.5)
+                }
             case "up","down": pc.command(spot,at:V2(0.5,0.5))
             case "right": pc.command("right",at:V2(0.5,0.5))
             case "type": keys(for:id,address:false)
             case "cinema": desk.cinema(id,head:head); pin(id)
-            default: close(id); pc.stop(); pcOn = false; pcFrame = nil; qr.code = nil
+            default:
+                padEngine.pcGameMode = false
+                pc.sendGamepadReset()
+                pc.setRelayPaused(false)
+                close(id); pc.stop(); pcOn = false; pcFrame = nil; qr.code = nil
             }
         case .bubbles:
             switch spot {
@@ -390,9 +453,9 @@ import SwiftUI
             if !pcOn { pcStatus = ""; findPC() }
         default:
             guard let site = Web.Site(rawValue:app) else { return }
-            guard desk.apps.filter({ $0.kind == .web }).count < 4,
-                  let id = desk.open(.web,half:Faces.screenHalf,spots:Faces.web,view:Faces.screenView,head:head) else { full(); return }
-            pin(id); web.open(id,site)
+            guard let id = desk.open(.web,half:Faces.screenHalf,spots:Faces.web,view:Faces.screenView,head:head) else { full(); return }
+            pin(id)
+            web.open(id,tabID:desk[id]?.tabs?.current?.id ?? 1,site,desktop:true)
         }
         desk.showDock(false,head:head)
     }
@@ -400,16 +463,23 @@ import SwiftUI
     // Typing.
     private func keys(for id:Int,address:Bool) {
         guard desk[id] != nil else { return }
+        let isPC = desk[id]?.kind == .pc
         let open = desk.wins.contains { $0.kind == .keyboard && $0.shown }
         if open, typingInto == id, self.address == address { return }
-        typingInto = id; self.address = address; typed = ""
-        pin(desk.openKeyboard(under:id,half:Faces.keyHalf,spots:Faces.keys,head:head))
+        typingInto = id; self.address = address; typed = ""; keyShifted = false
+        keyLayer = isPC ? 1 : 0
+        pin(desk.openKeyboard(under:id,half:Faces.keyHalf,spots:keyLayer == 1 ? Faces.pcKeys : Faces.keys,head:head))
     }
     private func key(_ k:String,_ board:Int) {
         guard let id = typingInto else { desk.close(board); return }
         let toPC = desk[id]?.kind == .pc
         switch k {
         case "close": desk.close(board); typingInto = nil
+        case "fn":
+            keyLayer = 1 - keyLayer
+            desk.change(board) { $0.spots = keyLayer == 1 ? Faces.pcKeys : Faces.keys }
+        case "shift":
+            keyShifted.toggle()
         case "go":
             if toPC { pc.key("Enter"); typed = "" }
             else {
@@ -419,7 +489,15 @@ import SwiftUI
         case "erase": if toPC { pc.key("Erase") }; if !typed.isEmpty { typed.removeLast() }
         case "clear": typed = ""
         case "space": if toPC { pc.key("Space") }; if typed.count < 140 { typed += " " }
-        default: if toPC { pc.key(k) }; if typed.count < 140 { typed += k }
+        default:
+            let ch = (keyShifted && k.count == 1) ? k.uppercased() : k
+            if toPC {
+                pc.key(ch)
+                if k.count == 1 && typed.count < 140 { typed += ch }
+            } else {
+                if ch.count == 1 && typed.count < 140 { typed += ch }
+            }
+            if keyShifted && k.count == 1 { keyShifted = false }
         }
     }
 
@@ -455,14 +533,20 @@ import SwiftUI
     }
     private func hint(_ now:Double,tracking:String,steady:Bool,pad:PadInput) -> String {
         var next:String
-        if padEngine.reticle.exitProgress > 0.05 {
-            next = "Hold Options or Share to exit (\(Int((padEngine.reticle.exitProgress*100).rounded()))%)"
+        if padEngine.pcGameMode {
+            next = "PC Gamepad Mode · Hold Share + Options (0.8s) for mouse/AR"
+        } else if padEngine.reticle.exitProgress > 0.05 {
+            if padInput.menu && padInput.options {
+                next = "Toggling PC Gamepad Mode (\(Int((padEngine.reticle.exitProgress*100).rounded()))%)"
+            } else {
+                next = "Hold Options or Share to exit (\(Int((padEngine.reticle.exitProgress*100).rounded()))%)"
+            }
         } else if padEngine.grabbingID != nil {
             next = "Moving window · R-Stick / 2-Finger up-down sets depth"
         } else if padEngine.precisionActive {
             next = "Precision aim · Release L2 for full speed"
         } else if pad.connected {
-            next = "\(pad.name) · Touchpad/L-Stick aim · ✕ select · R-Stick scroll"
+            next = "\(pad.name) · Touchpad/L-Stick aim · ✕ select · Share+Opt = PC Pad"
         } else {
             next = "Pair DualShock 4 via Bluetooth · or Start PC link"
         }
@@ -481,23 +565,32 @@ import SwiftUI
             lastHoverID = top.id; lastHoverSpot = top.lit
             bump.impactOccurred(intensity:0.32)
         } else if order.allSatisfy({ $0.hover < 0.2 }) { lastHoverID = -1; lastHoverSpot = -1 }
-        return order.suffix(10).map { w in
+        return order.suffix(12).map { w in
             var d = PanelData(), label:MTLTexture?, media:MTLTexture?, content:Float = 0
             switch w.kind {
             case .launcher:
                 label = paint(w.id,"\(clock)|\(words)|\(desk.dimGoal)") { Faces.drawDock(hint:words,mood:desk.dimGoal,clock:clock) }
             case .web:
-                let live = web.live == w.id, title = live ? web.title(w.id) : "Paused · Press ✕ to resume"
-                if live { content = 1 }
+                let isLive = web.isLive(w.id)
+                let deskMode = web.isDesktop(w.id)
+                let muted = web.isMuted(w.id)
+                let title = isLive ? web.title(w.id) : "Sleeping · Press ✕"
+                if isLive { content = 1 }
                 else if let (image,n) = web.still(w.id) {
                     if pictures[w.id]?.key != n { pictures[w.id] = (n,picture(image)) }
                     media = pictures[w.id]?.texture; content = media == nil ? 0 : 2
                 }
-                let paused = !live && media == nil
-                label = paint(w.id,"\(title)|\(w.cinema != nil)|\(paused)") { Faces.drawWeb(title,cinema:w.cinema != nil,playing:live,paused:paused) }
+                let paused = !isLive && media == nil
+                let tabVis = w.tabs?.visible(maxVisible:3) ?? []
+                var tabTitles:[Int:String] = [:]
+                for item in tabVis { tabTitles[item.tab.id] = web.tabTitle(w.id,tabID:item.tab.id) }
+                let tabKey = tabVis.map { "\($0.tab.id):\($0.active ? 1 : 0):\(tabTitles[$0.tab.id] ?? "")" }.joined(separator:",")
+                label = paint(w.id,"\(title)|\(w.cinema != nil)|\(deskMode)|\(muted)|\(paused)|\(w.tabs?.count ?? 1)|\(tabKey)") {
+                    Faces.drawWeb(title,tabs:w.tabs,tabTitles:tabTitles,cinema:w.cinema != nil,desktop:deskMode,muted:muted,paused:paused)
+                }
             case .pc:
-                let title = pcFrame != nil ? (pc.vr ? "SteamVR" : "My PC") : "Connect your PC"
-                label = paint(w.id,"\(title)|\(w.cinema != nil)|false") { Faces.drawPc(title,cinema:w.cinema != nil,right:false) }
+                let title = pcFrame != nil ? (pc.vr ? "SteamVR" : (padEngine.pcGameMode ? "PC Gamepad Active" : "My PC · Desktop")) : "Connect your PC"
+                label = paint(w.id,"\(title)|\(w.cinema != nil)|\(padEngine.pcGameMode)") { Faces.drawPc(title,cinema:w.cinema != nil,gameMode:padEngine.pcGameMode) }
                 if let f = pcFrame { media = renderer?.wrap(f) }
                 else {
                     let key = pcStatus.hashValue
@@ -509,8 +602,8 @@ import SwiftUI
                 }
                 content = (pc.vr && pcFrame != nil) ? 3 : 2
             case .keyboard:
-                let ask = typingInto.flatMap { desk[$0]?.kind } == .pc ? "Typing on your PC" : (address ? (typingInto.flatMap { web.site($0) } == .youtube ? "Search YouTube" : "Search or website") : "Type for this page")
-                label = paint(w.id,typed+"|"+ask) { Faces.drawKeyboard(typed,hint:ask) }
+                let ask = typingInto.flatMap { desk[$0]?.kind } == .pc ? "PC Key / Text (tap PC for F1-F12 & Arrows)" : (address ? (typingInto.flatMap { web.site($0) } == .youtube ? "Search YouTube" : "Search or website") : "Type for this page")
+                label = paint(w.id,"\(typed)|\(ask)|\(keyLayer)|\(keyShifted)") { Faces.drawKeyboard(typed,hint:ask,layer:keyLayer,shifted:keyShifted) }
             case .bubbles:
                 let left = bubbles.left(now)
                 label = paint(w.id,"\(bubbles.playing)|\(bubbles.score)|\(left)|\(bubbles.best)|\(bubbles.streak)|\(bubbles.bestStreak)") { Faces.drawGames(playing:bubbles.playing,score:bubbles.score,left:left,best:bubbles.best,streak:bubbles.streak,bestStreak:bubbles.bestStreak) }
@@ -555,10 +648,10 @@ import SwiftUI
     }
     private func placeWeb(_ view:MTKView,_ u:Uniforms) -> Bool {
         let bounds = view.bounds
-        guard mode != .grid, let id = web.live, let w = desk[id], w.alpha > 0.02, let v = w.view, bounds.width > 0 else {
-            web.place(nil,in:bounds); return false
+        guard mode != .grid, bounds.width > 0 else {
+            web.placeAll([],in:bounds); return false
         }
-        func eye(_ side:Float,_ center:V2) -> [CGPoint]? {
+        func eye(_ w:Win,_ v:Area,_ side:Float,_ center:V2) -> [CGPoint]? {
             var out:[CGPoint] = []
             for q in Web.points {
                 let p = V2(v.c.x+(q.x*2-1)*v.h.x,v.c.y+(1-q.y*2)*v.h.y)*w.size
@@ -569,9 +662,21 @@ import SwiftUI
             }
             return out
         }
-        guard let l = eye(-1,V2(u.centers.x,u.centers.y)), let r = eye(1,V2(u.centers.z,u.centers.w)) else { web.place(nil,in:bounds); return false }
-        web.place((l,r),in:bounds)
-        return true
+        let order = desk.wins.filter { $0.alpha > 0.02 && $0.kind == .web }.sorted { len($0.pose.p-head.p) > len($1.pose.p-head.p) }
+        var placements:[(winID:Int,quad:(left:[CGPoint],right:[CGPoint])?)] = []
+        var showingAny = false
+        for w in order {
+            guard web.isLive(w.id), let v = w.view,
+                  let l = eye(w,v,-1,V2(u.centers.x,u.centers.y)),
+                  let r = eye(w,v,1,V2(u.centers.z,u.centers.w)) else {
+                placements.append((w.id,nil))
+                continue
+            }
+            placements.append((w.id,(l,r)))
+            showingAny = true
+        }
+        web.placeAll(placements,in:bounds)
+        return showingAny
     }
 
     #if targetEnvironment(simulator)
@@ -585,9 +690,9 @@ import SwiftUI
             if args.contains("--web") { launch("movies") }
             if args.contains("--youtube") { launch("youtube") }
             if args.contains("--windows") { launch("anime"); launch("movies"); launch("games"); launch("pc") }
-            if args.contains("--keys") { launch("browser"); if let id = web.live { keys(for:id,address:true); typed = "hello" } }
+            if args.contains("--keys") { launch("browser"); if let id = web.liveFocus { keys(for:id,address:true); typed = "hello" } }
             if args.contains("--games") { launch("games"); single(.memory,Faces.memoryHalf,Faces.memory); bubbles.start(now) }
-            if args.contains("--cinema") { launch("movies"); if let id = web.live { desk.cinema(id,head:head) } }
+            if args.contains("--cinema") { launch("movies"); if let id = web.liveFocus { desk.cinema(id,head:head) } }
         }
         if let front = desk.apps.last ?? desk.wins.first, let spot = front.spots.first {
             let p = front.pose.p + (front.pose.x*spot.c.x + front.pose.y*spot.c.y)*front.size - head.p
