@@ -15,6 +15,8 @@ func calibration(_ camera:ARCamera) -> SIMD4<Float> {
     return SIMD4(k.columns.0.x/w,k.columns.1.y/h,k.columns.2.x/w,k.columns.2.y/h)
 }
 
+private struct QRFrame: @unchecked Sendable { let image:CVPixelBuffer }
+
 /// Lightweight QR-only scanner, strictly idle except when My PC is unpaired.
 final class QREye: @unchecked Sendable {
     private let queue = DispatchQueue(label:"cozzy.qr",qos:.utility)
@@ -38,14 +40,14 @@ final class QREye: @unchecked Sendable {
         last = t
         lock.unlock()
 
-        let image = frame.capturedImage
+        let pic = QRFrame(image:frame.capturedImage)
         queue.async { [self] in
             defer { lock.lock(); busy = false; lock.unlock() }
             autoreleasepool {
                 do {
                     let req = VNDetectBarcodesRequest()
                     req.symbologies = [.qr]
-                    try VNImageRequestHandler(cvPixelBuffer:image,orientation:.up,options:[:]).perform([req])
+                    try VNImageRequestHandler(cvPixelBuffer:pic.image,orientation:.up,options:[:]).perform([req])
                     if let text = req.results?.compactMap(\.payloadStringValue).first(where:{ $0.split(separator:"|").count == 3 }) {
                         DispatchQueue.main.async { callback(text) }
                     }

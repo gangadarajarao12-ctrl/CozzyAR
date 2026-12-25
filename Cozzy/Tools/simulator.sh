@@ -3,9 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 id="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; ds=json.load(sys.stdin)["devices"]; p=[d for k,v in ds.items() if "iOS" in k for d in v if "iPhone" in d["name"]]; print(next((d for d in p if "17 Pro Max" in d["name"]),next((d for d in p if "Pro Max" in d["name"]),p[0]))["udid"])')"
-xcrun simctl boot "$id" || true
 xcodebuild -project CozzyAR.xcodeproj -target CozzyAR -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO \
     ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES SYMROOT="$PWD/build/sim" OBJROOT="$PWD/build/simobj" -quiet build
+xcrun simctl boot "$id" || true
 xcrun simctl bootstatus "$id" -b
 xcrun simctl install "$id" build/sim/Debug-iphonesimulator/CozzyAR.app
 data="$(xcrun simctl get_app_container "$id" app.cozzyar.personal data)"
