@@ -55,8 +55,9 @@ class Stereo:
         self.area[:4]=bytes(4)
         self.area.close()
 
-def run_vr(ws,ended,stop,jpg,ipd=63):
+def run_vr(ws,ended,stop,jpg,ipd=63,send_fn=None):
     link=Stereo(ipd)
+    send = send_fn or ws.send
     worker=threading.Thread(target=link.receive,args=(ws,ended),daemon=True)
     worker.start()
     try:
@@ -66,7 +67,7 @@ def run_vr(ws,ended,stop,jpg,ipd=63):
             t=time.monotonic()
             frame=link.read()
             if frame:
-                ws.send(jpg(frame,True))
+                send(jpg(frame,True))
                 sent=t
                 time.sleep(max(0,1/60-(time.monotonic()-t)))
             elif t-sent>0.55:
@@ -76,7 +77,7 @@ def run_vr(ws,ended,stop,jpg,ipd=63):
                 pen=ImageDraw.Draw(img)
                 for i in (360,1080):
                     pen.text((i,350),"Waiting for SteamVR",anchor="mm",fill="#89edde",font_size=31)
-                ws.send(jpg(img,True))
+                send(jpg(img,True))
                 sent=t
             else: ended.wait(0.003)
     finally:

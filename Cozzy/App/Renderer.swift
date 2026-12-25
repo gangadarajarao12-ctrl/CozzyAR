@@ -104,7 +104,7 @@ private final class KeptTextures: @unchecked Sendable {
     func wrap(_ image:CVPixelBuffer) -> MTLTexture? { wrap(image,.bgra8Unorm,0,&held) }
 
     /// Never waits. When the graphics chip is still busy this picture is skipped.
-    func render(_ view:MTKView,_ u:Uniforms,_ sheets:[Sheet],_ orbs:[OrbData],_ picture:RoomPicture,together:Bool) -> Bool {
+    func render(_ view:MTKView,_ u:Uniforms,_ sheets:[Sheet],_ orbs:[OrbData],_ picture:RoomPicture,together:Bool,vrTexture:MTLTexture? = nil) -> Bool {
         guard slots.wait(timeout:.now()) == .success else { held = []; return false }
         var sent = false
         defer { if !sent { slots.signal() } }
@@ -118,7 +118,7 @@ private final class KeptTextures: @unchecked Sendable {
             y = wrap(image,.r8Unorm,0,&keep); c = wrap(image,.rg8Unorm,1,&keep)
         }
         u.flags.y = y != nil && c != nil ? 1 : 0
-        u.flags.z = 0
+        u.flags.z = vrTexture != nil ? 1 : 0
         guard let drawable = view.currentDrawable, let pass = view.currentRenderPassDescriptor,
               let command = queue.makeCommandBuffer() else { return false }
 
@@ -150,7 +150,8 @@ private final class KeptTextures: @unchecked Sendable {
         e.setFragmentTexture(small[0],index:2)
         for i in 0..<12 {
             e.setFragmentTexture((i < sheets.count ? sheets[i].label : nil) ?? empty,index:3+i)
-            e.setFragmentTexture((i < sheets.count ? sheets[i].media : nil) ?? empty,index:15+i)
+            let fallbackMedia = (i == 11 ? vrTexture : nil) ?? empty
+            e.setFragmentTexture((i < sheets.count ? sheets[i].media : nil) ?? fallbackMedia,index:15+i)
         }
         e.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         e.endEncoding()

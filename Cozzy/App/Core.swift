@@ -80,7 +80,25 @@ extension Pose {
     }
 }
 
-/// Cycles room ambiance between clear passthrough, cozy twilight and dark cinema.
+/// Gimbal-lock-free angular turn delta (x = yaw right rad, y = pitch up rad) between two poses for 360 video head panning.
+func headLookDelta(from prev:Pose,to curr:Pose) -> V2 {
+    let v = prev.local(curr.forward)
+    return V2(atan2(v.x,-v.z),atan2(v.y,hypot(v.x,v.z)))
+}
+
+/// Validates that button hit boxes sit inside their window half-extents with zero overlap.
+func spotsValid(_ spots:[Spot],half:V2) -> Bool {
+    for (i,a) in spots.enumerated() {
+        if abs(a.c.x) + a.h.x > half.x + 1e-4 || abs(a.c.y) + a.h.y > half.y + 1e-4 { return false }
+        for j in (i+1)..<spots.count {
+            let b = spots[j]
+            if abs(a.c.x - b.c.x) < a.h.x + b.h.x - 1e-4 && abs(a.c.y - b.c.y) < a.h.y + b.h.y - 1e-4 {
+                return false
+            }
+        }
+    }
+    return true
+}
 func nextMood(_ current:Float) -> Float {
     if current < 0.25 { return 0.55 }
     if current < 0.72 { return 0.88 }
@@ -212,6 +230,7 @@ struct Win {
     var hover:Float = 0, press:Float = 0, bar:Float = 0, held:Float = 0, lit = 0
     var cursor = V2(0,0), cursorOn:Float = 0, cursorCharge:Float = 0
     var cinema:(pose:Pose,size:Float)?
+    var vr360 = false
     var tabs:TabDeck?
     var barAt:V2 { V2(0,-half.y-0.032) }
     static let barHalf = V2(0.075,0.008)
@@ -226,11 +245,10 @@ struct Win {
     }
     func part(_ p:V2) -> Part {
         func inside(_ c:V2,_ h:V2,_ extra:Float) -> Bool { abs(p.x-c.x) < h.x+extra && abs(p.y-c.y) < h.y+extra }
-        // Generous hit padding (Vision Pro HIG) keeps small buttons effortless to click.
-        let near = spots.indices.filter { inside(spots[$0].c,spots[$0].h,0.014) }.min { len(spots[$0].c-p) < len(spots[$1].c-p) }
+        let near = spots.indices.filter { inside(spots[$0].c,spots[$0].h,0.008) }.min { len(spots[$0].c-p) < len(spots[$1].c-p) }
         if let near { return .spot(near) }
         if let view, inside(view.c,view.h,0) { return .view }
-        if inside(barAt,Win.barHalf,0.022) { return .bar }
+        if inside(barAt,Win.barHalf,0.028) { return .bar }
         // Dock space between icons stays transparent to rays so background windows like YouTube remain clickable.
         if kind == .launcher { return .nothing }
         return inside(V2(0,0),half,0.010) ? .glass : .nothing
@@ -311,16 +329,22 @@ struct Desk {
     mutating func showDock(_ on:Bool,head:Pose) {
         change(Desk.dockID) {
             $0.shown = on
-            if on { $0.goal = Pose.facing(head,at:head.p+head.forward*0.85); if $0.alpha < 0.1 { $0.pose = $0.goal } }
+            if on { $0.goal = Pose.facing(head,at:head.p+head.forward*0.78); if $0.alpha < 0.1 { $0.pose = $0.goal } }
         }
+    }
+    /// Summons the App Chooser directly in front of all active windows and stops initial follow lock immediately.
+    mutating func summonDock(head:Pose) {
+        following = false
+        showDock(true,head:head)
     }
     /// Lines everything up in front of the viewer, for lying down or changing seats.
     mutating func bringAll(head:Pose) -> [Int] {
         var ids:[Int] = [], n = 0
-        let leavingCinema = wins.contains { $0.shown && $0.cinema != nil }
+        let leavingCinema = wins.contains { $0.shown && ($0.cinema != nil || $0.vr360) }
         for i in wins.indices where wins[i].shown && wins[i].kind != .launcher {
             if wins[i].kind == .keyboard { wins[i].shown = false; continue }
             let p = Desk.places[min(n,Desk.places.count-1)]; n += 1
+            wins[i].vr360 = false
             if let c = wins[i].cinema { wins[i].sizeGoal = c.size; wins[i].cinema = nil }
             wins[i].goal = Pose.facing(head,at:head.p+head.toward(p.0,p.1)*1.1)
             ids.append(wins[i].id)
@@ -331,6 +355,7 @@ struct Desk {
     /// A big screen further away, with the room darkened. Again returns it to where it was.
     mutating func cinema(_ id:Int,head:Pose) {
         change(id) { w in
+            w.vr360 = false
             if let c = w.cinema { w.goal = c.pose; w.sizeGoal = c.size; w.cinema = nil }
             else {
                 w.cinema = (w.goal,w.sizeGoal)
@@ -338,7 +363,22 @@ struct Desk {
                 w.sizeGoal = 3.0
             }
         }
-        dimGoal = wins.contains { $0.shown && $0.cinema != nil } ? 1 : 0
+        dimGoal = wins.contains { $0.shown && ($0.cinema != nil || $0.vr360) } ? 1 : 0
+    }
+    /// Locks maximized screen smoothly in front of head with dark cinema dimming for 360-degree YouTube/web videos.
+    mutating func set360(_ id:Int,on:Bool,head:Pose) {
+        change(id) { w in
+            if on {
+                if w.cinema == nil { w.cinema = (w.goal,w.sizeGoal) }
+                w.vr360 = true
+                w.goal = Pose.facing(head,at:head.p+head.forward*1.45)
+                w.sizeGoal = 2.6
+            } else {
+                w.vr360 = false
+                if let c = w.cinema { w.goal = c.pose; w.sizeGoal = c.size; w.cinema = nil }
+            }
+        }
+        dimGoal = wins.contains { $0.shown && ($0.cinema != nil || $0.vr360) } ? 1 : 0
     }
     /// Small corrections from the room tracker.
     mutating func settle(_ id:Int,_ p:V3,skipID:Int? = nil) {
@@ -385,7 +425,11 @@ struct Desk {
         for i in wins.indices {
             let isMoving = wins[i].id == movingWin
             let isHover = i == hoverWin
-            wins[i].pose = Pose.blend(wins[i].pose,wins[i].goal,ease(isMoving ? 26 : (following ? 6 : 10),dt))
+            if wins[i].vr360 && !isMoving && wins[i].shown {
+                wins[i].goal = Pose.facing(head,at:head.p+head.forward*1.45)
+                wins[i].sizeGoal = 2.6
+            }
+            wins[i].pose = Pose.blend(wins[i].pose,wins[i].goal,ease(isMoving ? 26 : (wins[i].vr360 ? 18 : (following ? 6 : 10)),dt))
             go(&wins[i].size,wins[i].sizeGoal,resizing ? 24 : 8)
             go(&wins[i].alpha,wins[i].shown ? 1 : 0,wins[i].shown ? 10 : 16)
             if isHover, overSpot >= 0 { wins[i].lit = overSpot }

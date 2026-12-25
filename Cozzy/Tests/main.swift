@@ -329,4 +329,65 @@ encodeRoomPlanes(1 as Int?,2 as Int?,open:{ liveBuf.openCompute() },encode:{ b,l
 liveBuf.openRender()
 check(encodedLive && !liveBuf.assertionFailed && liveBuf.openedCompute == 1 && liveBuf.closedCompute == 1 && liveBuf.rendered == 1,"live/demo room frames balance compute open/encode/end cleanly before render")
 
+// 10. Chrome edge reliability + Web drag vs click + Apps button + 360 head look delta + SteamVR immersive lock.
+s = Sim(); w = s.web(); s.actions = []
+// Aim right on bezel glass between buttons: MUST NOT grab the window away from clicking!
+let bezelAim = s.aimAt(w,V2(0,0.25))
+s.pressCross(at:bezelAim,seconds:0.08)
+check(!s.actions.contains(.grabbed(w)) && !s.actions.contains(.placed(w)),"clicking near bezel outside buttons never steals click into accidental window drag")
+
+// Web view drag emits webDragBegan/webDrag/webDragEnded when sliding while held, while quick tap stays .click.
+s = Sim(); w = s.web(); let dragStart = s.aimAt(w,V2(0,-0.02)); s.pad.aim = dragStart; s.actions = []
+s.run(0.04) { _ in var p = PadInput(connected:true,isDualShock:true); p.a = true; return p }
+s.run(0.20) { _ in var p = PadInput(connected:true,isDualShock:true); p.a = true; p.leftStick = V2(0.8,0); return p }
+s.run(0.04) { _ in PadInput(connected:true,isDualShock:true) }
+check(s.actions.contains { if case .webDragBegan(let id,_) = $0 { return id == w }; return false }
+   && s.actions.contains { if case .webDragEnded(let id,_) = $0 { return id == w }; return false }
+   && !s.actions.contains { if case .click(let id,_) = $0 { return id == w }; return false },
+      "holding Cross and sliding on web view sends webDrag instead of swallowing drag as click")
+
+// Gimbal-lock-free 360 head look delta (turning head right = +yaw rad, looking up = +pitch rad).
+let h0 = Pose()
+let yawRight = Pose(x:unit(V3(cos(0.35),0,-sin(0.35))),y:V3(0,1,0),z:unit(V3(sin(0.35),0,cos(0.35))),p:V3(0,0,0))
+let deltaRight = headLookDelta(from:h0,to:yawRight)
+check(abs(deltaRight.x - 0.35) < 0.01 && abs(deltaRight.y) < 0.01,"headLookDelta measures clean right yaw turn (\(deltaRight.x))")
+let pitchUp = Pose(x:V3(1,0,0),y:unit(V3(0,cos(0.25),sin(0.25))),z:unit(V3(0,-sin(0.25),cos(0.25))),p:V3(0,0,0))
+let deltaUp = headLookDelta(from:h0,to:pitchUp)
+check(abs(deltaUp.y - 0.25) < 0.01 && abs(deltaUp.x) < 0.01,"headLookDelta measures clean up pitch turn (\(deltaUp.y))")
+
+// Desk.set360 turns cinema dim ON and centers video in front of rotated head during step.
+s = Sim(); w = s.web()
+s.desk.set360(w,on:true,head:s.head)
+s.head = yawRight
+s.run(0.4)
+check(s.desk[w]!.vr360 && s.desk.dim > 0.7 && dot(unit(s.desk[w]!.pose.p - s.head.p), s.head.forward) > 0.90,
+      "360 look mode darkens room and keeps video centered in front of head when turning 360 degrees")
+s.desk.set360(w,on:false,head:s.head); s.run(1.2)
+check(!s.desk[w]!.vr360 && s.desk.dim < 0.1,"turning 360 look mode off restores window cleanly")
+
+// Apps spot & 360/Desktop/PC header layout bounds stay strictly inside window width with zero overlapping boxes.
+let testAppsSpot = Spot(id:"apps",c:V2(-0.342,0.196),h:V2(0.018,0.018))
+let testWebSpots:[Spot] = [
+    Spot(id:"apps",c:V2(-0.342,0.196),h:V2(0.018,0.018)),
+    Spot(id:"back",c:V2(-0.298,0.196),h:V2(0.018,0.018)),
+    Spot(id:"home",c:V2(-0.254,0.196),h:V2(0.018,0.018)),
+    Spot(id:"address",c:V2(-0.104,0.196),h:V2(0.122,0.018)),
+    Spot(id:"desktop",c:V2(0.048,0.196),h:V2(0.018,0.018)),
+    Spot(id:"mute",c:V2(0.092,0.196),h:V2(0.018,0.018)),
+    Spot(id:"play",c:V2(0.136,0.196),h:V2(0.018,0.018)),
+    Spot(id:"type",c:V2(0.180,0.196),h:V2(0.018,0.018)),
+    Spot(id:"vr360",c:V2(0.228,0.196),h:V2(0.021,0.018)),
+    Spot(id:"closetab",c:V2(0.282,0.196),h:V2(0.024,0.018)),
+    Spot(id:"cinema",c:V2(0.338,0.196),h:V2(0.021,0.018)),
+]
+check(spotsValid(testWebSpots,half:V2(0.38,0.272)) && testAppsSpot.id == "apps","web chrome row with Apps & 360 buttons has zero collisions")
+
+// Immersive SteamVR full-FOV bypasses hidden AR window clicks/reticle while preserving Options Dock & Circle back.
+s = Sim(); w = s.web(); s.pad.aim = s.aimAt(w,V2(0,-0.02)); s.actions = []
+s.actions += s.pad.step(s.t+0.02,input:PadInput(connected:true,isDualShock:true,a:true),head:s.head,steady:true,desk:&s.desk,bubblesPlaying:false,vrImmersive:true)
+check(s.pad.reticle.alpha == 0 && !s.actions.contains { if case .click = $0 { return true }; return false },"immersive SteamVR hides reticle and blocks accidental background window clicks")
+s.actions = []
+s.actions += s.pad.step(s.t+0.04,input:PadInput(connected:true,isDualShock:true,b:true),head:s.head,steady:true,desk:&s.desk,bubblesPlaying:false,vrImmersive:true)
+check(s.actions.contains(.back),"Circle still backs out of immersive SteamVR cleanly")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

@@ -93,6 +93,9 @@ struct PadEngine {
     enum Action: Equatable {
         case tap(Int,String)
         case click(Int,V2)
+        case webDragBegan(Int,V2)
+        case webDrag(Int,V2)
+        case webDragEnded(Int,V2)
         case rightClick(Int,V2)
         case pcHover(Int,V2)
         case dragBegan(Int,V2)
@@ -140,13 +143,13 @@ struct PadEngine {
     private var prevSelect = false, prevTouchClick = false
     private var prevB = false, prevX = false, prevY = false, prevL2 = false
     private var prevDpad = V2(0,0), dpadRepeatAt = 0.0
-    private var pcScrollAt = -10.0, pcDragAt = -10.0, pcHoverAt = -10.0
+    private var pcScrollAt = -10.0, pcDragAt = -10.0, pcHoverAt = -10.0, webDragAt = -10.0
     private var lastPCHoverID = -1, lastPCHoverUV = V2(-1,-1)
     private var scrollVel = V2(0,0), scrollWinID = -1, scrollAt = -10.0
     private var lastHoverScrollID = -1, lastHoverScrollUV = V2(0.5,0.5)
     private var grab:Grab?
     private var press:Press?
-    private var pcDragging = false
+    private var pcDragging = false, webDragging = false
     private var resizingID:Int?
     private var holdKey = 0 // 0 none, 1 options(menu), 2 share(options), 3 Share+Options PC Gamepad chord
     private var holdSince = 0.0, holdFired = false, chordWaitRelease = false
@@ -154,7 +157,7 @@ struct PadEngine {
 
     mutating func resetAim() { aim = V2(0,0) }
 
-    mutating func step(_ t:Double,input:PadInput,head:Pose,steady:Bool,desk:inout Desk,bubblesPlaying:Bool) -> [Action] {
+    mutating func step(_ t:Double,input:PadInput,head:Pose,steady:Bool,desk:inout Desk,bubblesPlaying:Bool,vrImmersive:Bool = false) -> [Action] {
         var actions:[Action] = []
         let dt = Float(lastTime < 0 ? 1.0/60 : min(0.05,max(0.002,t-lastTime)))
         lastTime = t
@@ -195,8 +198,8 @@ struct PadEngine {
             }
         }
 
-        // When PC Gamepad Mode is active, route the controller directly to Windows (ViGEmBus) without driving AR menus.
-        if pcGameMode {
+        // When PC Gamepad Mode or full-FOV immersive SteamVR is active, bypass AR window clicks/resizes while preserving Options/Circle/Hold-Exit.
+        if pcGameMode || vrImmersive {
             let docked = desk.step(
                 t,head:head,steady:steady,
                 hoverWin:-1,hoverPoint:V2(0,0),hoverPart:.nothing,
@@ -204,21 +207,42 @@ struct PadEngine {
                 cursorOn:0,cursorCharge:0
             )
             if docked { actions.append(.placed(Desk.dockID)) }
-            if !chordWaitRelease && !(input.menu && input.options) {
-                actions.append(.pcPad(input))
+            if pcGameMode {
+                if !chordWaitRelease && !(input.menu && input.options) {
+                    actions.append(.pcPad(input))
+                } else {
+                    // Keep buttons clean during the 0.8s exit chord hold so toggling out never sticks in-game.
+                    var clean = PadInput(connected:input.connected,name:input.name,isDualShock:input.isDualShock)
+                    clean.leftStick = input.leftStick; clean.rightStick = input.rightStick
+                    clean.l2 = input.l2; clean.r2 = input.r2
+                    actions.append(.pcPad(clean))
+                }
+                prevB = false
             } else {
-                // Keep buttons clean during the 0.8s exit chord hold so toggling out never sticks in-game.
-                var clean = PadInput(connected:input.connected,name:input.name,isDualShock:input.isDualShock)
-                clean.leftStick = input.leftStick; clean.rightStick = input.rightStick
-                clean.l2 = input.l2; clean.r2 = input.r2
-                actions.append(.pcPad(clean))
+                if input.b && !prevB { actions.append(.back) }
+                prevB = input.b
+                var ring:Float = holdRing
+                if holdKey != 3 && !chordWaitRelease {
+                    let activeKey = input.menu ? 1 : (input.options ? 2 : 0)
+                    if activeKey != 0 {
+                        if holdKey != activeKey { holdKey = activeKey; holdSince = t; holdFired = false }
+                        if !holdFired {
+                            ring = max(ring,min(1,max(0,(Float(t - holdSince) - 0.18) / 0.92)))
+                            if ring >= 1 { holdFired = true; actions.append(.exit) }
+                        }
+                    } else if holdKey != 0 {
+                        if !holdFired { actions.append(holdKey == 1 ? .toggleDock : .cycleMood) }
+                        holdKey = 0; holdFired = false
+                    }
+                }
+                holdRing = ring
             }
             reticle = ReticleState(
                 ray:head.local(unit(head.world(V3(aim.x,aim.y,-1)))),
                 depth:1.25, alpha:0, press:0, mode:.content, exitProgress:holdRing
             )
-            prevSelect = false; prevTouchClick = false; prevB = false; prevX = false; prevY = false; prevL2 = false; prevDpad = V2(0,0)
-            prevTouch1 = nil; prevTouch2 = nil; grab = nil; press = nil; pcDragging = false; resizingID = nil
+            prevSelect = false; prevTouchClick = false; prevX = false; prevY = false; prevL2 = false; prevDpad = V2(0,0)
+            prevTouch1 = nil; prevTouch2 = nil; grab = nil; press = nil; pcDragging = false; webDragging = false; resizingID = nil
             return actions
         }
 
@@ -342,10 +366,6 @@ struct PadEngine {
                     let reach = max(0.55,len(w.pose.p + (w.pose.x*h.point.x + w.pose.y*h.point.y)*w.size - head.p))
                     grab = Grab(id:w.id,grip:h.point,reach:reach)
                     actions.append(.grabbed(w.id))
-                case .glass where w.kind != .launcher && w.kind != .keyboard:
-                    let reach = max(0.55,len(w.pose.p + (w.pose.x*h.point.x + w.pose.y*h.point.y)*w.size - head.p))
-                    grab = Grab(id:w.id,grip:h.point,reach:reach)
-                    actions.append(.grabbed(w.id))
                 case .spot(let s) where s < w.spots.count:
                     press = Press(winID:w.id,part:.spot(s),spotID:w.spots[s].id,aimAtDown:aim,uv:V2(0.5,0.5))
                 case .view:
@@ -379,6 +399,7 @@ struct PadEngine {
                 let spot = head.p + aimRay * g.reach
                 desk.change(g.id) {
                     $0.cinema = nil
+                    $0.vr360 = false
                     $0.goal = Pose.facing(head,at:spot - (w.pose.x*g.grip.x + w.pose.y*g.grip.y)*w.size)
                 }
             } else if pcDragging, let pr = press, let pw = desk[pr.winID] {
@@ -390,6 +411,20 @@ struct PadEngine {
                         actions.append(.drag(pr.winID,uv,V2(0,0)))
                     }
                 }
+            } else if let pr = press, pr.part == .view, let pw = desk[pr.winID], pw.kind == .web {
+                if let h = pw.hit(head.p,aimRay), pw.part(h.p) == .view || len(h.p) < 1.5 {
+                    let uv = pw.inView(h.p)
+                    if !webDragging && len(aim - pr.aimAtDown) >= 0.022 {
+                        webDragging = true
+                        webDragAt = t
+                        actions.append(.webDragBegan(pr.winID,pr.uv))
+                        actions.append(.webDrag(pr.winID,uv))
+                    } else if webDragging && t - webDragAt >= 0.024 {
+                        webDragAt = t
+                        actions.append(.webDrag(pr.winID,uv))
+                    }
+                    press?.uv = uv
+                }
             }
         } else if prevSelect && !selectNow {
             activeUntil = t + 4.0
@@ -399,6 +434,10 @@ struct PadEngine {
             } else if pcDragging, let pr = press {
                 pcDragging = false
                 actions.append(.dragEnded(pr.winID,pr.uv))
+                press = nil
+            } else if webDragging, let pr = press {
+                webDragging = false
+                actions.append(.webDragEnded(pr.winID,pr.uv))
                 press = nil
             } else if let pr = press {
                 press = nil

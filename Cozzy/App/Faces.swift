@@ -31,17 +31,20 @@ import UIKit
         tabSpot("newtab",0.228,0.020),
         tabSpot("newwin",0.280,0.020),
         tabSpot("close",0.338,0.020),
-        ctlSpot("back",-0.338),
-        ctlSpot("home",-0.292),
-        ctlSpot("address",-0.116,0.148),
-        ctlSpot("desktop",0.064,0.022),
-        ctlSpot("mute",0.114),
-        ctlSpot("play",0.162),
-        ctlSpot("type",0.210),
-        ctlSpot("closetab",0.270,0.024),
-        ctlSpot("cinema",0.338),
+        ctlSpot("apps",-0.342,0.018),
+        ctlSpot("back",-0.298,0.018),
+        ctlSpot("home",-0.254,0.018),
+        ctlSpot("address",-0.104,0.122),
+        ctlSpot("desktop",0.048,0.018),
+        ctlSpot("mute",0.092,0.018),
+        ctlSpot("play",0.136,0.018),
+        ctlSpot("type",0.180,0.018),
+        ctlSpot("vr360",0.228,0.021),
+        ctlSpot("closetab",0.282,0.024),
+        ctlSpot("cinema",0.338,0.021),
     ]
     static let pc:[Spot] = [
+        pcSpot("apps",-0.342,0.018),
         pcSpot("gamepad",-0.020,0.056),
         pcSpot("up",0.062),
         pcSpot("down",0.110),
@@ -170,7 +173,7 @@ import UIKit
         }
     }
 
-    static func drawWeb(_ title:String,tabs:TabDeck?,tabTitles:[Int:String],cinema:Bool,desktop:Bool,muted:Bool,paused:Bool = false) -> CGContext? {
+    static func drawWeb(_ title:String,tabs:TabDeck?,tabTitles:[Int:String],cinema:Bool,vr360:Bool = false,desktop:Bool,muted:Bool,paused:Bool = false) -> CGContext? {
         paint(screenHalf) { b in
             let visible = tabs?.visible(maxVisible:3) ?? []
             let total = tabs?.count ?? 1
@@ -196,20 +199,24 @@ import UIKit
                 case "newtab": b.button(s,"plus",on:false)
                 case "newwin": b.button(s,"macwindow.badge.plus",on:false)
                 case "close": b.button(s,"xmark",on:false)
+                case "apps": b.button(s,"square.grid.2x2.fill",on:false)
                 case "back": b.button(s,"chevron.left",on:false)
                 case "home": b.button(s,"house.fill",on:false)
                 case "address":
                     b.pill(s,0.13)
                     let prefix = desktop ? "Desktop · " : "Mobile · "
-                    b.text(prefix+title,0.0185,.medium,0.95,in:b.box(s).insetBy(dx:20,dy:0))
+                    b.text(prefix+title,0.0175,.medium,0.95,in:b.box(s).insetBy(dx:16,dy:0))
                 case "desktop": b.button(s,desktop ? "desktopcomputer" : "iphone",on:desktop)
                 case "mute": b.button(s,muted ? "speaker.slash.fill" : "speaker.wave.2.fill",on:muted)
                 case "play": b.button(s,"playpause.fill",on:false)
                 case "type": b.button(s,"keyboard",on:false)
+                case "vr360":
+                    b.pill(s,color:vr360 ? UIColor(red:0.18,green:0.56,blue:0.96,alpha:0.90) : UIColor(white:1,alpha:0.13))
+                    b.text("360°",0.0155,.bold,vr360 ? 1 : 0.88,in:b.box(s))
                 case "closetab":
                     b.pill(s,total > 1 ? 0.16 : 0.06)
                     b.text("Tab ×",0.0155,.semibold,total > 1 ? 0.95 : 0.35,in:b.box(s))
-                case "cinema": b.button(s,"tv",on:cinema)
+                case "cinema": b.button(s,cinema ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",on:cinema)
                 default: break
                 }
             }
@@ -225,19 +232,19 @@ import UIKit
         }
     }
 
-    static func drawPc(_ title:String,cinema:Bool,gameMode:Bool) -> CGContext? {
+    static func drawPc(_ title:String,cinema:Bool,gameMode:Bool,vrMode:Bool = false) -> CGContext? {
         paint(screenHalf) { b in
-            let icons = ["up":"chevron.up","down":"chevron.down","right":"contextualmenu.and.cursorarrow","type":"keyboard","cinema":"tv","close":"xmark"]
+            let icons = ["apps":"square.grid.2x2.fill","up":"chevron.up","down":"chevron.down","right":"contextualmenu.and.cursorarrow","type":"keyboard","cinema":vrMode ? "view.3d" : "tv","close":"xmark"]
             for s in pc {
                 if s.id == "gamepad" {
                     b.pill(s,color:gameMode ? UIColor(red:0.12,green:0.65,blue:0.38,alpha:0.92) : UIColor(white:1,alpha:0.14))
                     b.text(gameMode ? "Gamepad ON" : "Gamepad",0.017,.bold,1,in:b.box(s))
                 } else if let i = icons[s.id] {
-                    b.button(s,i,on:(s.id == "cinema" && cinema))
+                    b.button(s,i,on:(s.id == "cinema" && (cinema || vrMode)))
                 }
             }
-            let l = b.at(V2(-0.355,0.242))
-            b.text(title,0.020,.semibold,0.95,in:CGRect(x:l.x,y:l.y,width:CGFloat(0.265)*b.scale,height:CGFloat(0.042)*b.scale),.left)
+            let l = b.at(V2(-0.312,0.241))
+            b.text(title,0.019,.semibold,0.95,in:CGRect(x:l.x,y:l.y,width:CGFloat(0.220)*b.scale,height:CGFloat(0.042)*b.scale),.left)
         }
     }
 

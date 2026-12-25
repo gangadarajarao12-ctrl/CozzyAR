@@ -67,3 +67,89 @@ vm.runInNewContext(script, {
 navWin.__cozzy.tap(10, 10);
 assert.equal(navigatedTo, 'https://www.youtube.com/watch?v=abc', 'intent:// external app link must resolve in-app to https://');
 console.log('PASS external app link stays inside Cozzy webview');
+
+// Clicking nested SVG/overlay child inside a <button> or YouTube fullscreen control resolves interactive target cleanly.
+let childClicked = 0, fsPosted = 0;
+const btnTarget = {
+  tagName: 'BUTTON',
+  closest: sel => sel.includes('button') ? btnTarget : null,
+  matches: sel => !sel.includes('ytp-fullscreen') && sel.includes('button'),
+  dispatchEvent(ev) { if (ev.type === 'click') childClicked++; return true; },
+};
+const innerSvg = {
+  tagName: 'SVG',
+  parentElement: btnTarget,
+  closest: sel => sel.includes('button') ? btnTarget : null,
+  matches: () => false,
+  dispatchEvent() { return true; },
+};
+const fsButton = {
+  tagName: 'BUTTON',
+  className: 'ytp-fullscreen-button ytp-button',
+  getAttribute: n => n === 'aria-label' ? 'Full screen (f)' : null,
+  closest: sel => (sel.includes('ytp-fullscreen') || sel.includes('button')) ? fsButton : null,
+  matches: sel => sel.includes('ytp-fullscreen') || sel.includes('button'),
+  dispatchEvent() { return true; },
+};
+let pickTarget = innerSvg, appendedStyle = null, removedStyle = false;
+const headEl = { appendChild(node) { appendedStyle = node; } };
+const docTree = {
+  head: headEl,
+  documentElement: headEl,
+  body: {},
+  activeElement: null,
+  getElementById: id => id === '__cozzy_fs_style' ? (removedStyle ? null : appendedStyle) : null,
+  createElement: tag => ({ tagName: tag.toUpperCase(), id: '', textContent: '', remove() { removedStyle = true; appendedStyle = null; } }),
+  elementFromPoint: () => pickTarget,
+  querySelector: sel => sel.includes('#movie_player') ? dragPlayer : null,
+  querySelectorAll: () => [],
+};
+const dragEvents = [];
+const dragPlayer = {
+  tagName: 'DIV',
+  id: 'movie_player',
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+  dispatchEvent(ev) { dragEvents.push({ type: ev.type, x: ev.clientX, y: ev.clientY, buttons: ev.buttons }); return true; },
+};
+const interactWin = {
+  scrollBy() {},
+  PointerEvent: function(t, o) { this.type = t; Object.assign(this, o); },
+  MouseEvent: function(t, o) { this.type = t; Object.assign(this, o); },
+};
+vm.runInNewContext(script, {
+  window: interactWin,
+  document: docTree,
+  location: { origin: 'https://www.youtube.com', assign() {} },
+  webkit: { messageHandlers: { cozzy: { postMessage(m) { if (m === 'fullscreen') fsPosted++; } } } },
+  URL, addEventListener() {}, setTimeout() {},
+  PointerEvent: interactWin.PointerEvent, MouseEvent: interactWin.MouseEvent,
+  getComputedStyle: () => ({ overflowX: 'visible', overflowY: 'visible' }),
+});
+interactWin.__cozzy.tap(100, 100);
+assert.equal(childClicked, 1, 'clicking an inner SVG must unwrap and trigger its enclosing button');
+console.log('PASS nested overlay/SVG tap resolves enclosing interactive button');
+
+pickTarget = fsButton;
+interactWin.__cozzy.tap(1200, 690);
+assert.equal(fsPosted, 1, 'tapping YouTube fullscreen button must notify Cozzy stereo fullscreen');
+interactWin.__cozzy.fullscreen(true);
+assert.ok(appendedStyle && appendedStyle.textContent.includes('#movie_player'), 'fullscreen(true) injects reversible stereo video fill CSS');
+interactWin.__cozzy.fullscreen(false);
+assert.equal(appendedStyle, null, 'fullscreen(false) removes injected CSS cleanly');
+console.log('PASS YouTube fullscreen button interception and reversible stereo fill');
+
+// Continuous pointer drag & 360 panDrag for scrubbing / rotating 360 videos.
+pickTarget = dragPlayer;
+dragEvents.length = 0;
+interactWin.__cozzy.dragDown(640, 360);
+interactWin.__cozzy.dragMove(700, 350);
+interactWin.__cozzy.dragUp(700, 350);
+assert.ok(dragEvents.some(e => e.type === 'pointerdown') && dragEvents.some(e => e.type === 'pointermove' && e.x === 700) && dragEvents.some(e => e.type === 'pointerup'),
+  'dragDown/dragMove/dragUp must emit continuous pointer events');
+dragEvents.length = 0;
+interactWin.__cozzy.panDrag(-120, 40);
+interactWin.__cozzy.panDrag(-120, 40);
+interactWin.__cozzy.panReset();
+assert.ok(dragEvents.some(e => e.type === 'pointerdown') && dragEvents.filter(e => e.type === 'pointermove').length >= 2 && dragEvents.some(e => e.type === 'pointerup'),
+  'panDrag/panReset must drive continuous 360 camera drag and release cleanly');
+console.log('PASS web drag and 360 panDrag event pipeline');

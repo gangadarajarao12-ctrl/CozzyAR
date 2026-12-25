@@ -43,6 +43,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         var view:WKWebView?
         var desktop:Bool
         var muted:Bool = false
+        var fullscreen:Bool = false
         var title:String
         var url:URL?
         var loaded = false
@@ -57,6 +58,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
     private var recentWins:[Int] = []
     private(set) var liveFocus:Int?
     var wantsKeys:((Int)->Void)?
+    var wantsFullscreen:((Int)->Void)?
 
     override init() {
         super.init()
@@ -69,6 +71,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         c.allowsPictureInPictureMediaPlayback = false
         c.mediaTypesRequiringUserActionForPlayback = []
         c.defaultWebpagePreferences.preferredContentMode = desktop ? .desktop : .mobile
+        c.preferences.isElementFullscreenEnabled = false
         if !desktop {
             c.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
         }
@@ -259,6 +262,10 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         guard let surf = surfaces[winID] else { return false }
         return tabs[TabKey(win:winID,tab:surf.activeTabID)]?.muted ?? false
     }
+    func isFullscreen(_ winID:Int) -> Bool {
+        guard let surf = surfaces[winID] else { return false }
+        return tabs[TabKey(win:winID,tab:surf.activeTabID)]?.fullscreen ?? false
+    }
     func canGoBack(_ winID:Int) -> Bool { activeView(winID)?.canGoBack ?? false }
     func title(_ winID:Int) -> String { activeTab(winID)?.title ?? "" }
     func tabTitle(_ winID:Int,tabID:Int) -> String { tabs[TabKey(win:winID,tab:tabID)]?.title ?? "Tab" }
@@ -300,6 +307,13 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         tab.muted.toggle()
         tabs[key] = tab
         run(winID,"__cozzy.mute(\(tab.muted ? "true" : "false"))")
+    }
+
+    func setFullscreen(_ winID:Int,on:Bool) {
+        guard let key = activeKey(winID), var tab = tabs[key] else { return }
+        tab.fullscreen = on
+        tabs[key] = tab
+        run(winID,"__cozzy.fullscreen(\(on ? "true" : "false"))")
     }
 
     func home(_ winID:Int) { if let key = activeKey(winID) { loadHome(key) } }
@@ -355,6 +369,27 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         focus(winID)
         guard let surf = surfaces[winID] else { return }
         run(winID,"__cozzy.tap(\(Float(surf.boundsSize.width)*p.x),\(Float(surf.boundsSize.height)*p.y))")
+    }
+    func dragDown(_ winID:Int,_ p:V2) {
+        focus(winID)
+        guard let surf = surfaces[winID] else { return }
+        run(winID,"__cozzy.dragDown(\(Float(surf.boundsSize.width)*p.x),\(Float(surf.boundsSize.height)*p.y))")
+    }
+    func dragMove(_ winID:Int,_ p:V2) {
+        guard let surf = surfaces[winID] else { return }
+        run(winID,"__cozzy.dragMove(\(Float(surf.boundsSize.width)*p.x),\(Float(surf.boundsSize.height)*p.y))")
+    }
+    func dragUp(_ winID:Int,_ p:V2) {
+        guard let surf = surfaces[winID] else { return }
+        run(winID,"__cozzy.dragUp(\(Float(surf.boundsSize.width)*p.x),\(Float(surf.boundsSize.height)*p.y))")
+    }
+    func panDrag(_ winID:Int,_ dx:Float,_ dy:Float) {
+        guard surfaces[winID] != nil else { return }
+        run(winID,"__cozzy.panDrag(\(dx),\(dy))")
+    }
+    func panReset(_ winID:Int) {
+        guard surfaces[winID] != nil else { return }
+        run(winID,"__cozzy.panReset()")
     }
     func scroll(_ winID:Int,_ p:V2,_ d:V2) {
         guard let surf = surfaces[winID] else { return }
@@ -433,6 +468,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
             tabs[k]?.loaded = true
             if let u = v.url { tabs[k]?.url = u }
             if tabs[k]?.muted == true { v.evaluateJavaScript("window.__cozzy&&__cozzy.mute(true)") { _,_ in } }
+            if tabs[k]?.fullscreen == true { v.evaluateJavaScript("window.__cozzy&&__cozzy.fullscreen(true)") { _,_ in } }
         }
         let name = v.url?.host?.replacingOccurrences(of:"www.",with:"").replacingOccurrences(of:"m.youtube",with:"youtube")
         let cleanTitle = (v.title?.trimmingCharacters(in:.whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : String($0.prefix(24)) }
@@ -475,8 +511,9 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         func userContentController(_ c:WKUserContentController,didReceive m:WKScriptMessage) { to?.userContentController(c,didReceive:m) }
     }
     func userContentController(_ c:WKUserContentController,didReceive m:WKScriptMessage) {
-        guard m.body as? String == "keys", let v = m.webView, let k = key(of:v) else { return }
-        wantsKeys?(k.win)
+        guard let body = m.body as? String, let v = m.webView, let k = key(of:v) else { return }
+        if body == "keys" { wantsKeys?(k.win) }
+        else if body == "fullscreen" { wantsFullscreen?(k.win) }
     }
 
     private static func shelf(_ name:String,_ links:[(String,String)]) -> String {
@@ -493,6 +530,20 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
       const edits = e => e && (e.isContentEditable || e.tagName === 'TEXTAREA' ||
         (e.tagName === 'INPUT' && !/^(button|submit|checkbox|radio|range|file|color|image|reset)$/.test(e.type)));
       const keys = () => { try { webkit.messageHandlers.cozzy.postMessage('keys'); } catch (_) {} };
+      const postFS = () => { try { webkit.messageHandlers.cozzy.postMessage('fullscreen'); } catch (_) {} };
+      const bestInteractive = e => (e && e.closest && e.closest('a[href],button,[role="button"],[role="link"],[role="tab"],[role="menuitem"],input,textarea,select,summary,label')) || e;
+      const isFSButton = e => {
+        if (!e || !e.matches) return false;
+        if (e.matches('.ytp-fullscreen-button')) return true;
+        const lbl = ((e.getAttribute && (e.getAttribute('aria-label') || e.getAttribute('title'))) || '').toLowerCase();
+        return /full\s*screen/.test(lbl);
+      };
+      let dragTarget = null, panState = null;
+      const panBox = () => {
+        const el = (document.querySelector && (document.querySelector('#movie_player, .html5-video-player, video, canvas'))) || document.body;
+        const r = (el && el.getBoundingClientRect) ? el.getBoundingClientRect() : { left:0, top:0, width:1280, height:720 };
+        return { el, r };
+      };
       const focused = () => { let e = document.activeElement; while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement; return e; };
       const frames = m => { for (const f of document.querySelectorAll('iframe')) into(f,Object.assign({},m),0,0); };
       const fillFrames = t => {
@@ -515,8 +566,10 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
       };
       const api = {
         tap(x,y) {
-          const e = find(x,y); if (!e) return;
-          if (e.tagName === 'IFRAME') { into(e,{act:'tap'},x,y); return; }
+          const raw = find(x,y); if (!raw) return;
+          if (raw.tagName === 'IFRAME') { into(raw,{act:'tap'},x,y); return; }
+          const e = bestInteractive(raw);
+          if (isFSButton(e)) { postFS(); return; }
           const anchor = e.tagName === 'A' ? e : (e.closest && e.closest('a[href]'));
           if (anchor) {
             if (anchor.target === '_blank') anchor.target = '_self';
@@ -531,6 +584,68 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
           e.dispatchEvent(new PointerEvent('pointerup',p)); e.dispatchEvent(new MouseEvent('mouseup',o));
           e.dispatchEvent(new MouseEvent('click',o));
           setTimeout(() => { if (edits(focused()) && (edits(box) || focused() !== document.body)) keys(); },120);
+        },
+        dragDown(x,y) {
+          const raw = find(x,y); if (!raw) return;
+          if (raw.tagName === 'IFRAME') { into(raw,{act:'dragDown'},x,y); return; }
+          dragTarget = bestInteractive(raw);
+          const o = {bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0,buttons:1};
+          const p = Object.assign({pointerId:1,pointerType:'mouse',isPrimary:true},o);
+          dragTarget.dispatchEvent(new PointerEvent('pointerdown',p));
+          dragTarget.dispatchEvent(new MouseEvent('mousedown',o));
+        },
+        dragMove(x,y) {
+          const t = dragTarget || find(x,y); if (!t) return;
+          const o = {bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0,buttons:1};
+          const p = Object.assign({pointerId:1,pointerType:'mouse',isPrimary:true},o);
+          t.dispatchEvent(new PointerEvent('pointermove',p));
+          t.dispatchEvent(new MouseEvent('mousemove',o));
+        },
+        dragUp(x,y) {
+          const t = dragTarget || find(x,y); dragTarget = null; if (!t) return;
+          const o = {bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0,buttons:0};
+          const p = Object.assign({pointerId:1,pointerType:'mouse',isPrimary:true},o);
+          t.dispatchEvent(new PointerEvent('pointerup',p));
+          t.dispatchEvent(new MouseEvent('mouseup',o));
+        },
+        panDrag(dx,dy) {
+          const { el, r } = panBox(); if (!el) return;
+          const cx = r.left + r.width * 0.5, cy = r.top + r.height * 0.5;
+          const send = (type, x, y, btns) => {
+            const o = {bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0,buttons:btns};
+            const pe = type.replace('mouse','pointer');
+            el.dispatchEvent(new PointerEvent(pe,Object.assign({pointerId:1,pointerType:'mouse',isPrimary:true},o)));
+            el.dispatchEvent(new MouseEvent(type,o));
+          };
+          if (!panState || panState.el !== el) {
+            panState = { el, x: cx, y: cy };
+            send('mousedown', cx, cy, 1);
+          }
+          let nx = panState.x + dx, ny = panState.y + dy;
+          if (nx < r.left + 24 || nx > r.left + r.width - 24 || ny < r.top + 24 || ny > r.top + r.height - 24) {
+            send('mouseup', panState.x, panState.y, 0);
+            panState.x = cx; panState.y = cy;
+            send('mousedown', cx, cy, 1);
+            nx = cx + dx; ny = cy + dy;
+          }
+          panState.x = nx; panState.y = ny;
+          send('mousemove', nx, ny, 1);
+        },
+        panReset() {
+          if (!panState) return;
+          const { el, x, y } = panState; panState = null;
+          const o = {bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0,buttons:0};
+          el.dispatchEvent(new PointerEvent('pointerup',Object.assign({pointerId:1,pointerType:'mouse',isPrimary:true},o)));
+          el.dispatchEvent(new MouseEvent('mouseup',o));
+        },
+        fullscreen(on) {
+          const old = document.getElementById('__cozzy_fs_style');
+          if (!on) { if (old) old.remove(); return; }
+          if (old) return;
+          const st = document.createElement('style');
+          st.id = '__cozzy_fs_style';
+          st.textContent = '#masthead-container,#secondary,#below,ytd-comments,#related,ytd-watch-next-secondary-results-renderer{display:none!important}body,html{overflow:hidden!important;background:#000!important}#movie_player,.html5-video-player,video{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;z-index:2147483647!important;background:#000!important}';
+          (document.head || document.documentElement).appendChild(st);
         },
         scroll(x,y,dx,dy) {
           let e = find(x,y);
@@ -577,6 +692,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         if (!m || m.__cozzy !== 1 || e.source !== window.parent || window === window.top) return;
         e.stopImmediatePropagation();
         if (m.act === 'tap') api.tap(m.x,m.y); if (m.act === 'scroll') api.scroll(m.x,m.y,m.dx,m.dy);
+        if (m.act === 'dragDown') api.dragDown(m.x,m.y); if (m.act === 'dragMove') api.dragMove(m.x,m.y); if (m.act === 'dragUp') api.dragUp(m.x,m.y);
         if (m.act === 'play') api.play(); if (m.act === 'mute') api.mute(m.m); if (m.act === 'fill') api.fill(m.t); },true);
     })();
     """

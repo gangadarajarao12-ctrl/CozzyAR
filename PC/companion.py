@@ -127,7 +127,7 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
                     pad_thread.start()
                 if mode=="VR":
                     import stereo
-                    stereo.run_vr(ws,ended,stop,jpg,ipd)
+                    stereo.run_vr(ws,ended,stop,jpg,ipd,send_fn=safe_send)
                     return
                 import mss
                 with mss.mss() as screen:
@@ -195,6 +195,17 @@ def selftest():
     controls.test()
     ds4.test()
     stereo.test()
+    assert choose_mode("1") == "CONTROL"
+    assert choose_mode("") == "CONTROL"
+    assert choose_mode("2") == "VR"
+    assert choose_mode("vr") == "VR"
+    try:
+        choose_mode("9")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Invalid mode accepted")
+    print("PASS interactive Desktop/SteamVR mode selector")
     events=[]
     class Stub:
         def key(self,k): events.append(k)
@@ -252,7 +263,15 @@ def selftest():
         print("PASS VR pose to Windows, stereo JPEG return and disconnect over TLS")
     print("PASS TLS loopback, invalid pairing rejected, PCM stereo, mono and surround conversion, synthetic 720p frame decoded")
 
-def show_code(text):
+def choose_mode(choice):
+    c = (choice or "").strip().upper()
+    if c in ("", "1", "CONTROL", "DESKTOP"):
+        return "CONTROL"
+    if c in ("2", "VR", "STEAMVR"):
+        return "VR"
+    raise ValueError("Choose 1 (My PC Desktop) or 2 (SteamVR 360 VR)")
+
+def show_code(text, vr=False):
     """Shows the pairing line as a picture the headset can read. Kept in memory only."""
     try:
         import base64, tkinter, segno
@@ -260,7 +279,9 @@ def show_code(text):
         top = tkinter.Tk(); top.title("Cozzy AR code"); top.configure(bg="white"); top.attributes("-topmost",True)
         picture = tkinter.PhotoImage(data=base64.b64encode(data.getvalue()))
         tkinter.Label(top,image=picture,bg="white").pack()
-        tkinter.Label(top,text="Open My PC in the headset and look at this code.\nClose this window when your screen appears.",bg="white",font=("Segoe UI",14)).pack(pady=(0,18))
+        msg = ("Open My PC in the headset and look at this code.\nThen close this box and launch SteamVR." if vr
+               else "Open My PC in the headset and look at this code.\nClose this window when your screen appears.")
+        tkinter.Label(top,text=msg,bg="white",font=("Segoe UI",14)).pack(pady=(0,18))
         top.mainloop()
     except Exception as exc:
         print(f"Could not show the code ({exc}).")
@@ -271,7 +292,8 @@ def main():
     parser.add_argument("--bind",help="Local private IPv4 address on your trusted network")
     parser.add_argument("--monitor",type=int,default=1)
     parser.add_argument("--game-ipd",type=int,choices=range(55,76),default=63)
-    parser.add_argument("--easy",action="store_true",help="One question, then a code for the headset to read")
+    parser.add_argument("--easy",action="store_true",help="Guided menu with QR code for the headset")
+    parser.add_argument("--mode",choices=("CONTROL","VR"),help="Preselect CONTROL or VR in easy mode")
     parser.add_argument("--no-pad",action="store_true",help="Disable relaying a PC USB DualShock 4 controller")
     args = parser.parse_args()
     if args.self_test:
@@ -281,12 +303,22 @@ def main():
     if not any(ip in ipaddress.ip_network(net) for net in ("192.168.0.0/16","10.0.0.0/8","172.16.0.0/12")):
         parser.error("Private LAN addresses only")
     print("Only use a private network and a trusted phone. Never share the pairing line.")
-    if not args.easy: print("Enter for VIEW ONLY. CONTROL permits the paired phone to click, drag and type on this PC.")
-    if not args.easy: print("VR sends the optional SteamVR display only and receives head pose. Close SteamVR before starting.")
-    mode="CONTROL" if args.easy else input("Enter, CONTROL or VR: ").strip()
-    if mode not in ("","CONTROL","VR"): return
+    if args.easy:
+        if args.mode:
+            mode = args.mode
+        else:
+            print("\nChoose Cozzy AR PC mode:")
+            print("  [1] My PC (Desktop screen, mouse/keyboard & Xbox 360 games)  [Enter]")
+            print("  [2] SteamVR (360° 3D PC VR games — close SteamVR first)")
+            try: mode = choose_mode(input("Select [1 or 2]: "))
+            except ValueError as exc: print(exc); return
+    else:
+        print("Enter for VIEW ONLY. CONTROL permits the paired phone to click, drag and type on this PC.")
+        print("VR sends the optional SteamVR display only and receives head pose. Close SteamVR before starting.")
+        mode = input("Enter, CONTROL or VR: ").strip()
+        if mode not in ("","CONTROL","VR"): return
     if mode=="VR":
-        print("This streams SteamVR output. Start SteamVR after your phone connects.")
+        print("This streams SteamVR 360 output. Start SteamVR AFTER your phone scans the QR code.")
         print(f"Game IPD {args.game_ipd} mm. This does not change phone lens settings.")
         expected = None
     else:
@@ -296,7 +328,7 @@ def main():
             except ValueError: parser.error("Display unavailable. Choose another monitor.")
         print(f"Sharing all of monitor {args.monitor} ({expected['width']} x {expected['height']}), including notifications. Close sensitive windows.")
     if args.easy:
-        print("Your iPhone will see this screen, hear its sound and can click and type here, for up to one hour.")
+        print("Your iPhone will see this session and hear Windows audio for up to one hour.")
         if input("Press Y and Enter to allow it: ").strip().upper()!="Y": return
     elif input("Type SHARE to allow one session: ").strip()!="SHARE": return
     sound = args.easy or input("Include all Windows output audio and notifications? Type AUDIO or press Enter for silent video: ").strip()=="AUDIO"
@@ -306,8 +338,8 @@ def main():
     with serve(receiver(token,stop,sound=sound,mode=mode,monitor=args.monitor,ipd=args.game_ipd,expected=expected,relay_pad=not args.no_pad),str(ip),8765,ssl=tls,max_size=256,compression=None,close_timeout=2,
                open_timeout=6,origins=[None]) as server:
         if args.easy:
-            print("Look at the code window with the headset. Keep this window open; press Ctrl+C here to stop.")
-            threading.Thread(target=show_code,args=(f"{ip}|{pin}|{token}",),daemon=True).start()
+            print("Look at the QR code window with Cozzy AR (My PC). Keep this window open; press Ctrl+C to stop.")
+            threading.Thread(target=show_code,args=(f"{ip}|{pin}|{token}",mode=="VR"),daemon=True).start()
         else:
             print("Private pairing line for your iPhone only. Keep it secret and minimize this window.")
             print(f"{ip}|{pin}|{token}")

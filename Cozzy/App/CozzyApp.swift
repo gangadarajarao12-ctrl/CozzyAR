@@ -85,11 +85,11 @@ struct Home: View {
                 .frame(maxWidth:360,alignment:.leading)
 
                 VStack(alignment:.leading,spacing:11) {
-                    step("hand.draw.fill","Touchpad glide or Left Stick aims smoothly anywhere.")
-                    step("checkmark.circle.fill","✕, Touchpad click, or R2 selects; hold grab bar to move windows.")
-                    step("arrow.up.and.down","2-Finger Touchpad or R-Stick scrolls at cursor, or sets window depth.")
+                    step("hand.draw.fill","Touchpad glide or Left Stick aims · Grab bottom bar to move.")
+                    step("checkmark.circle.fill","✕, Touchpad click, or R2 selects · Hold & slide to drag pages/360°.")
+                    step("arrow.up.and.down","2-Finger Touchpad or R-Stick scrolls at cursor, or sets depth.")
                     step("plus.magnifyingglass","L1 / R1 resizes windows · D-pad hops buttons or quick-scrolls.")
-                    step("gamecontroller.fill","○ Back · □ Play/Pause · △ Recenter · + Adds unlimited Desktop tabs.")
+                    step("gamecontroller.fill","○ Back / Apps · □ Play/Pause · △ Recenter · Fullscreen & 360° bar.")
                     step("ellipsis.circle.fill","Options Dock · Share Dim · Hold Share+Options (0.8s) = PC Gamepad Mode.")
 
                     HStack(spacing:16) {

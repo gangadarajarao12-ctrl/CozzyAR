@@ -96,20 +96,28 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
     float px = 25.4/460.0/u.display.w;           // size of one screen pixel in view units
     float shift = eye*u.warp.z;
 
-    // Room passthrough with cozy twilight and cinema dimming.
+    // Room passthrough with cozy twilight and cinema dimming, OR full-FOV 360 SteamVR stereo mode (flags.z > 0.5).
     float2 q = uv+float2(shift/u.warp.w,0);
     float2 c = u.cam.zw+float2(q.x,-q.y)*u.cam.xy;
-    float3 room = float3(0.015,0.017,0.022);
-    if (u.flags.y > 0.5) {
-        float2 mm = min(c,1.0-c);
-        float inside = smoothstep(0.0,0.035,min(mm.x,mm.y));
-        float beyond = length(max(-mm,0.0));
-        room = soft.sample(mirror,c).rgb*0.55*exp(-3.2*beyond);
-        if (inside > 0.0) room = mix(room,rgb(yTex,cTex,s,c),inside);
+    float3 color = float3(0.012,0.015,0.022);
+    if (u.flags.z > 0.5) {
+        float2 eyeUV = clamp(uv*0.5+0.5,0.0,1.0);
+        float2 sbsUV = float2((eye < 0.0 ? 0.0 : 0.5)+eyeUV.x*0.5,eyeUV.y);
+        float edge = 1.0-smoothstep(0.95,1.06,max(abs(uv.x),abs(uv.y)));
+        color = media[11].sample(s,sbsUV).rgb*edge;
+    } else {
+        float3 room = float3(0.015,0.017,0.022);
+        if (u.flags.y > 0.5) {
+            float2 mm = min(c,1.0-c);
+            float inside = smoothstep(0.0,0.035,min(mm.x,mm.y));
+            float beyond = length(max(-mm,0.0));
+            room = soft.sample(mirror,c).rgb*0.55*exp(-3.2*beyond);
+            if (inside > 0.0) room = mix(room,rgb(yTex,cTex,s,c),inside);
+        }
+        float twilight = smoothstep(0.10,0.55,u.mood.x)*(1.0-smoothstep(0.65,0.95,u.mood.x));
+        float3 roomTint = mix(float3(1.0),float3(1.06,0.95,1.08),twilight);
+        color = room*roomTint*(1.0-0.82*u.mood.x);
     }
-    float twilight = smoothstep(0.10,0.55,u.mood.x)*(1.0-smoothstep(0.65,0.95,u.mood.x));
-    float3 roomTint = mix(float3(1.0),float3(1.06,0.95,1.08),twilight);
-    float3 color = room*roomTint*(1.0-0.82*u.mood.x);
 
     float solid = 1.0;                           // 0 where the live website behind shows through
     float3 dir = float3(uv,-1.0);
