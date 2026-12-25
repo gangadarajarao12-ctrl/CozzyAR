@@ -191,4 +191,44 @@ let fullHand = hand(at:V2(0,0),gap:1)
 var partialHand = fullHand
 for i in [1,2,3,4,6,7,8,10,11,12,14,15,16,18,19,20] { partialHand.joints[i] = nil }
 check(len(HandTrack.middle(fullHand,Pose())!-HandTrack.middle(partialHand,Pose())!) < 0.001,"finger occlusion does not move the hand identity center")
+// Regression tests for real-world pinch occlusion, dim rooms, latency, keyboard clearance and FOV.
+var occludedPinch = Sim(); occludedPinch.place(); let oc = occludedPinch.spot(0,V2(0.15,0.05)); occludedPinch.events = []
+occludedPinch.run(0.3) { _ in [hand(at:oc,gap:0.9)] }
+occludedPinch.run(0.15) { _ in [hand(at:oc,gap:0.15)] }
+var tipHidden = hand(at:oc,gap:0.15); tipHidden.joints[Joint.indexTip] = nil
+occludedPinch.run(0.24) { _ in [tipHidden] }
+occludedPinch.run(0.2) { _ in [hand(at:oc,gap:0.9)] }
+check(occludedPinch.events == [.tap(0,"b")],"brief index-tip occlusion mid-pinch does not drop the click")
+
+var dimPinch = Sim(); dimPinch.run(5,steady:false) { _ in [] }
+let db = dimPinch.spot(0,V2(0.15,0.05)); dimPinch.events = []
+dimPinch.run(0.3,steady:false) { _ in [hand(at:db,gap:0.9)] }
+dimPinch.run(0.15,steady:false) { _ in [hand(at:db,gap:0.15)] }
+dimPinch.run(0.2,steady:false) { _ in [hand(at:db,gap:0.9)] }
+check(dimPinch.events == [.tap(0,"b")],"dock remains clickable in a dim room before tracking stabilizes")
+
+var keySim = Sim(); let kw = keySim.web()
+let kb = keySim.desk.openKeyboard(under:kw,half:V2(0.27,0.158),spots:[],head:keySim.head)
+let webWin = keySim.desk[kw]!, keyWin = keySim.desk[kb]!
+let webBottomAngle = atan2(webWin.goal.p.y - webWin.half.y*webWin.size, -webWin.goal.p.z)
+let keyTopAngle = atan2(keyWin.goal.p.y + keyWin.half.y*keyWin.size, -keyWin.goal.p.z)
+check(keyTopAngle < webBottomAngle - 0.01,"keyboard sits cleanly below the browser window without overlapping")
+
+var fovSim = Sim(); fovSim.place(); fovSim.desk.showDock(false,head:fovSim.head)
+_ = fovSim.desk.open(.bubbles,half:V2(0.25,0.15),spots:[],head:fovSim.head)!
+let sideId = fovSim.desk.open(.memory,half:V2(0.25,0.20),spots:[],head:fovSim.head)!
+let sideDir = unit(fovSim.desk[sideId]!.goal.p)
+let sideYaw = abs(atan2(sideDir.x,-sideDir.z))
+check(sideYaw <= 0.65,"second window opens comfortably inside the lens field of view (\(sideYaw))")
+
+var slowTip = Sim(); slowTip.place(); slowTip.desk.change(0) { $0.goal = Pose.facing(Pose(),at:V3(0,0,-0.45)) }; slowTip.run(1) { _ in [] }; slowTip.events = []
+let sn = slowTip.spot(0,V2(0.15,0.05)); let sw = -(slowTip.desk[0]!.pose.p+slowTip.desk[0]!.pose.x*0.15).z
+slowTip.t += 1.0/60
+slowTip.hands.add([hand(at:sn,gap:0.9,tipDepth:sw-0.10)],head:slowTip.head,at:slowTip.t-0.17)
+slowTip.events += slowTip.desk.step(slowTip.t,head:slowTip.head,steady:true,hands:&slowTip.hands.slots)
+slowTip.t += 1.0/60
+slowTip.hands.add([hand(at:sn,gap:0.9,tipDepth:sw+0.02)],head:slowTip.head,at:slowTip.t-0.17)
+slowTip.events += slowTip.desk.step(slowTip.t,head:slowTip.head,steady:true,hands:&slowTip.hands.slots)
+check(slowTip.events == [.tap(0,"b")],"fingertip touch handles 170 ms camera/Vision latency")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)
