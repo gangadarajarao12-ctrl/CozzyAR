@@ -242,21 +242,26 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
         float bar = (1.0-smoothstep(-aa,aa,boxSDF(g,gh,gh.y)))*alpha*(0.50+0.42*w.state.z);
         color = mix(color,float3(0.97),bar);
         solid = mix(solid,1.0,bar);
-        // Pointer.
+        // Contracting spatial cursor reticle showing live pinch charge (w.cursor.w = 0...1).
         float ring = length(p-w.cursor.xy)/along;
-        float size = mix(0.0085,0.0055,w.cursor.w);
-        float dotIn = (1.0-smoothstep(size-px*1.3,size+px*1.3,ring))*w.cursor.z*0.62*alpha;
-        color = mix(color,float3(1.0),dotIn);
-        solid = mix(solid,1.0,dotIn);
+        float charge = saturate(w.cursor.w);
+        float3 reticleTint = mix(float3(1.0),float3(0.45,1.0,0.84),smoothstep(0.25,0.95,charge));
+        float outerR = mix(0.0110,0.0058,charge);
+        float outerRing = (1.0-smoothstep(0.0012,0.0012+px*1.8,abs(ring-outerR)))*w.cursor.z*0.78*alpha;
+        float centerDot = (1.0-smoothstep(0.0028-px,0.0028+px,ring))*w.cursor.z*(0.45+0.55*charge)*alpha;
+        float dotMask = saturate(max(outerRing,centerDot));
+        color = mix(color,reticleTint,dotMask);
+        solid = mix(solid,1.0,dotMask);
     }
 
-    // Hands. They pass in front of the window and carry a soft outline.
+    // Hands. Soft spatial-glass silhouette with live pinch progress ring between fingertips.
     float2 fc = q/fieldSpan*0.5+0.5;
     if (all(fc > 0.0) && all(fc < 1.0)) {
         float2 field = shape.sample(s,fc).rg;
         for (int h=0;h<2;h++) {
             float on = u.hand[h].x;
             if (on < 0.01) continue;
+            float charge = saturate(u.hand[h].y);
             float size = u.hand[h].z, d = field[h];
             float cover;
             if (u.flags.z > 0.5) {
@@ -279,18 +284,31 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
             color = mix(color,own,cover*inside*on);
             solid = mix(solid,1.0,cover*inside*on);
 
-            float3 tint = mix(float3(1.0),float3(0.55,1.0,0.86),u.hand[h].y);
-            float line = 1.0-smoothstep(0.0012,0.0012+px*2.2,abs(d));
-            color = mix(color,tint,line*on*0.72);
-            solid = mix(solid,1.0,line*on*0.72);
-            color += tint*0.13*on*exp(-abs(d)*75.0);
+            // Delicate pearlescent rim that warms into mint-cyan as pinch closes.
+            float3 tint = mix(float3(0.94,0.97,1.0),float3(0.46,1.0,0.84),smoothstep(0.25,0.98,charge));
+            float line = 1.0-smoothstep(0.0010,0.0010+px*2.0,abs(d));
+            color = mix(color,tint,line*on*(0.42+0.34*charge));
+            solid = mix(solid,1.0,line*on*(0.42+0.34*charge));
+            color += tint*(0.06+0.10*charge)*on*exp(-abs(d)*85.0);
+
+            // Live fingertips + contracting pinch ring halfway between thumb and index.
+            float2 iTip = u.tips[h].xy, tTip = u.tips[h].zw;
+            bool bothTips = all(iTip < float2(5.0)) && all(tTip < float2(5.0));
             for (int n=0;n<2;n++) {
-                float2 tip = n == 0 ? u.tips[h].xy : u.tips[h].zw;
-                float r = length(q-tip), size0 = 0.0095+0.003*u.hand[h].y;
-                color += tint*0.30*on*exp(-r*r*1700.0);
-                float full = (1.0-smoothstep(size0-px,size0+px,r))*on*0.95;
+                float2 tip = n == 0 ? iTip : tTip;
+                float r = length(q-tip), size0 = 0.0068+0.0022*charge;
+                color += tint*(0.16+0.18*charge)*on*exp(-r*r*2200.0);
+                float full = (1.0-smoothstep(size0-px,size0+px,r))*on*0.88;
                 color = mix(color,tint,full);
                 solid = mix(solid,1.0,full);
+            }
+            if (bothTips && charge > 0.20) {
+                float2 mid = (iTip+tTip)*0.5;
+                float mr = length(q-mid);
+                float ringSize = mix(0.024,0.009,charge);
+                float arc = (1.0-smoothstep(0.0016,0.0016+px*1.8,abs(mr-ringSize)))*on*smoothstep(0.20,0.45,charge)*0.85;
+                color = mix(color,tint,arc);
+                solid = mix(solid,1.0,arc);
             }
         }
     }

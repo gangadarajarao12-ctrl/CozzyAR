@@ -16,8 +16,8 @@ shot() {
     sleep "$wait"
     xcrun simctl io "$id" screenshot "build/$name.png"
 }
-shot grid 6 --grid
-shot offsets 6 --offsets
+shot grid 14 --grid
+shot offsets 8 --offsets
 python3 -m pip install --quiet --break-system-packages pillow
 python3 ../Tests/check_eyes.py build | tee build/eyes.txt
 shot home 12

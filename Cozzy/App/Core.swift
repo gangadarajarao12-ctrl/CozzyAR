@@ -31,149 +31,8 @@ struct Pose {
     }
 }
 
-/// One euro filter: steady when still, quick when moving.
-struct Steady {
-    private(set) var value = V3(0,0,0), velocity = V3(0,0,0)
-    private(set) var time = -1.0
-    var slow:Float = 1.6, quick:Float = 9
-    mutating func add(_ v:V3,_ t:Double) {
-        let dt = Float(t-time)
-        guard time >= 0, dt < 0.3, len(v-value) < 0.4 else { value = v; velocity = V3(0,0,0); time = t; return }
-        guard dt > 0.0005 else { return }
-        func blend(_ cut:Float) -> Float { let r = 2*Float.pi*cut*dt; return r/(r+1) }
-        velocity = mix(velocity,(v-value)/dt,blend(3))
-        value = mix(value,v,blend(slow+quick*len(velocity)))
-        time = t
-    }
-    func at(_ t:Double) -> V3 { value+velocity*Float(min(0.05,max(0,t-time)))*0.6 }
-}
-
 // Joint order used everywhere: wrist, then four per finger from thumb to little, base to tip.
 enum Joint { static let wrist = 0, thumbTip = 4, indexBase = 5, indexTip = 8, middleBase = 9, middleTip = 12, ringBase = 13, littleBase = 17 }
-
-/// One hand as recognised in one camera picture.
-struct HandReading {
-    var joints:[V2?]          // flat picture positions, x right, y up
-    var depth:Float?          // metres from the camera to the palm
-    var tipDepth:Float?       // metres from the camera to the index fingertip
-    /// Size of the palm in the picture. Uses two spans so a tilted hand still measures sensibly.
-    var size:Float {
-        func gap(_ a:Int,_ b:Int) -> Float { guard let p = joints[a], let q = joints[b] else { return 0 }; return len(p-q) }
-        return max(gap(0,Joint.indexBase),gap(0,Joint.middleBase),gap(Joint.indexBase,Joint.littleBase)*1.35)
-    }
-    /// Thumb to index distance measured in palms.
-    var pinch:Float? {
-        guard size > 0.02, let a = joints[Joint.thumbTip], let b = joints[Joint.indexTip] else { return nil }
-        return len(a-b)/size
-    }
-    /// All four fingers straight, thumb away.
-    var open:Bool {
-        guard let w = joints[0], (pinch ?? 0) > 0.6 else { return false }
-        for base in [5,9,13,17] {
-            guard let knuckle = joints[base], let middle = joints[base+1], let tip = joints[base+3] else { return false }
-            if len(tip-w) < len(middle-w)*1.18 || len(tip-knuckle) < size*0.55 { return false }
-        }
-        return true
-    }
-}
-
-struct Pinch {
-    enum Change { case none, began, ended, lost }
-    var shut:Float = 0.34
-    private(set) var closed = false
-    private var count = 0, seen = -10.0
-    mutating func read(_ gap:Float?,_ t:Double) -> Change {
-        guard let gap, gap.isFinite else { count = 0; return expire(t) }
-        if t-seen > 0.15 { count = 0 }
-        seen = t
-        if closed {
-            count = gap > max(0.5,shut+0.13) ? count+1 : 0
-            if count >= 2 { closed = false; count = 0; return .ended }
-        } else {
-            count = gap < shut ? count+1 : 0
-            if count >= 2 { closed = true; count = 0; return .began }
-        }
-        return .none
-    }
-    /// A short gap in recognition keeps the pinch. A long one lets go without clicking.
-    mutating func expire(_ t:Double) -> Change {
-        if t-seen > 0.15 { count = 0 }
-        guard closed, t-seen > 0.30 else { return .none }
-        closed = false; count = 0
-        return .lost
-    }
-}
-
-/// A hand followed over time, kept as directions in the room so turning the head does not smear it.
-struct HandTrack {
-    private(set) var joints = Array(repeating:Steady(),count:21)
-    private(set) var ok = Array(repeating:-10.0,count:21)
-    private(set) var seen = -10.0
-    private(set) var gap:Float = 1
-    private(set) var size:Float = 0.2
-    private(set) var depth:Float?
-    private(set) var tip:Float?
-    private(set) var tipTime = -10.0
-    private(set) var open = false
-    private(set) var pinch = Pinch()
-    private var trail:[(Double,V3)] = []
-    var change = Pinch.Change.none
-
-    init(shut:Float = 0.34) { pinch.shut = shut }
-    func alive(_ t:Double) -> Bool { t-seen < 0.35 }
-    func canPoint(_ t:Double) -> Bool { alive(t) && t-ok[Joint.indexTip] < 0.20 }
-    func fade(_ t:Double) -> Float { 1-ramp(0.15,0.35,Float(t-seen)) }
-
-    static func middle(_ r:HandReading,_ head:Pose) -> V3? {
-        // Finger poses and occlusion must not move the identity anchor.
-        let pts = [0,5,9,13,17].compactMap { r.joints[$0] }
-        guard !pts.isEmpty else { return nil }
-        let m = pts.reduce(V2(0,0),+)/Float(pts.count)
-        return unit(head.world(V3(m.x,m.y,-1)))
-    }
-    var center:V3 {
-        var sum = V3(0,0,0)
-        for i in [0,5,9,13,17] where seen-ok[i] < 0.3 { sum += joints[i].value }
-        return unit(sum)
-    }
-
-    mutating func add(_ r:HandReading,head:Pose,at t:Double) {
-        guard t > seen else { return }
-        var moved = V3(0,0,0), n:Float = 0
-        for i in 0..<21 {
-            guard let j = r.joints[i] else { continue }
-            let d = unit(head.world(V3(j.x,j.y,-1)))
-            if t-ok[i] < 0.2 { moved += d-joints[i].value; n += 1 }
-            joints[i].add(d,t)
-            ok[i] = t
-        }
-        // Fingers hidden for a moment travel along with the rest of the hand.
-        if n > 0 {
-            for i in 0..<21 where r.joints[i] == nil && t-ok[i] < 0.3 { joints[i].add(unit(joints[i].value+moved/n),t) }
-        }
-        seen = t
-        size = r.size > 0.02 ? size+(r.size-size)*0.35 : size
-        gap = r.pinch ?? gap
-        if let d = r.depth { depth = depth.map { $0+(d-$0)*0.35 } ?? d }
-        if let d = r.tipDepth { tip = d; tipTime = t }
-        open = r.open
-        if t-ok[Joint.indexTip] < 0.20 {
-            trail.append((t,pointer(t)))
-            if trail.count > 12 { trail.removeFirst() }
-        }
-        change = pinch.read(r.pinch,t)
-    }
-    mutating func tick(_ t:Double) { if change == .none { change = pinch.expire(t) } }
-
-    /// Between the fingertips while pinching, the index fingertip while pointing.
-    func pointer(_ t:Double) -> V3 {
-        let index = joints[Joint.indexTip].at(t), thumb = joints[Joint.thumbTip].at(t)
-        guard t-ok[Joint.thumbTip] < 0.3 else { return unit(index) }
-        return unit(mix(index,thumb,0.5*(1-ramp(0.45,0.95,gap))))
-    }
-    /// Where the hand was aiming just before the fingers started closing.
-    func aim(before t:Double) -> V3 { trail.last(where:{ $0.0 <= t-0.10 })?.1 ?? trail.first?.1 ?? pointer(t) }
-}
 
 extension Pose {
     /// A window at `p` that faces the viewer. Upright normally, aligned with the head when lying down.
@@ -244,7 +103,7 @@ struct Win {
     var size:Float = 1, sizeGoal:Float = 1
     var shown = true, alpha:Float = 0
     var hover:Float = 0, press:Float = 0, bar:Float = 0, held:Float = 0, lit = 0
-    var cursor = V2(0,0), cursorOn:Float = 0
+    var cursor = V2(0,0), cursorOn:Float = 0, cursorCharge:Float = 0
     var cinema:(pose:Pose,size:Float)?
     var barAt:V2 { V2(0,-half.y-0.032) }
     static let barHalf = V2(0.075,0.008)
@@ -401,7 +260,7 @@ struct Desk {
         }
     }
 
-    mutating func step(_ t:Double,head:Pose,steady:Bool,hands:inout [HandTrack]) -> [Event] {
+    mutating func step(_ t:Double,head:Pose,steady:Bool,hands:inout [TrackedHand]) -> [Event] {
         var events:[Event] = []
         let dt = Float(min(0.1,max(0,last < 0 ? 0 : t-last)))
         last = t
@@ -418,11 +277,11 @@ struct Desk {
 
         for i in hands.indices { hands[i].tick(t) }
         for i in hands.indices {
-            let h = hands[i], change = h.change
-            hands[i].change = .none
+            let h = hands[i], change = h.pendingEvent
+            hands[i].pendingEvent = .none
             if change == .began {
-                guard h.canPoint(t) else { continue }
-                let ray = h.aim(before:t)
+                guard h.canPoint(t) || h.lockedAim != nil else { continue }
+                let ray = h.clickAim(at:t)
                 if let g = grab {
                     // A second hand on the same window resizes it.
                     if g.hand != i, let (k,_,_) = best(head.p,ray), wins[k].id == g.id, wins[k].kind != .launcher {
@@ -471,18 +330,22 @@ struct Desk {
             }
         }
 
-        // Pointing and touching.
-        var over = -1, overBar = false, overSpot = -1
+        // Pointing with magnetic button assist, live pinch charge, and direct fingertip touch.
+        var over = -1, overBar = false, overSpot = -1, overCharge:Float = 0
         for i in hands.indices where hands[i].canPoint(t) && (grab == nil || grab?.hand == i) {
             let h = hands[i]
             let ray = grab?.hand == i ? unit(h.pointer(t)+(grab?.shift ?? V3(0,0,0))) : h.pointer(t)
             guard let (k,p,part) = best(head.p,ray), grab == nil || wins[k].id == grab?.id else { continue }
             if over < 0 {
-                over = k; overBar = part == .bar
-                if case .spot(let s) = part { overSpot = s }
-                wins[k].cursor = wins[k].cursorOn < 0.05 ? p : mix(wins[k].cursor,p,ease(34,dt))
+                over = k; overBar = part == .bar; overCharge = h.pinch.progress
+                var targetP = p
+                if case .spot(let s) = part {
+                    overSpot = s
+                    if let snapped = snapToSpot(p,spots:wins[k].spots,margin:0.010), snapped.spot == s { targetP = snapped.point }
+                }
+                wins[k].cursor = wins[k].cursorOn < 0.05 ? targetP : mix(wins[k].cursor,targetP,ease(34,dt))
             }
-            if grab == nil, !following, !h.pinch.closed, let d = h.tip, t-h.tipTime < 0.22 {
+            if grab == nil, !following, !h.pinch.closed, let d = h.tipDepth, t-h.tipTime < 0.22 {
                 let tip = h.joints[Joint.indexTip].at(t), z = -head.local(tip).z
                 guard z > 0.2 else { continue }
                 let v = head.p+tip*(d/z)-wins[k].pose.p
@@ -500,14 +363,14 @@ struct Desk {
             }
         }
 
-        // Hold an open palm still for a second to show or hide the apps.
+        // Hold an open palm still for ~0.85 s to show or hide the apps.
         palm = 0
-        let candidate = grab == nil && !following ? hands.indices.first(where:{ hands[$0].alive(t) && hands[$0].open }) : nil
+        let candidate = grab == nil && !following ? hands.indices.first(where:{ hands[$0].alive(t) && hands[$0].openPalm }) : nil
         if let i = candidate {
             let c = hands[i].center
-            if palmSince == nil || len(c-palmAt) > 0.10 || palmHand != i { palmSince = t; palmAt = c; palmHand = i }
+            if palmSince == nil || len(c-palmAt) > 0.11 || palmHand != i { palmSince = t; palmAt = c; palmHand = i }
             if !palmSpent {
-                palm = max(0,Float((t-palmSince!-0.35)/0.8))
+                palm = max(0,Float((t-palmSince!-0.25)/0.60))
                 if palm >= 1 {
                     palmSpent = true; palm = 0
                     let seen = wins[0].shown && dot(unit(wins[0].pose.p-head.p),head.forward) > 0.85
@@ -527,11 +390,12 @@ struct Desk {
             go(&wins[i].size,wins[i].sizeGoal,resize != nil ? 24 : 8)
             go(&wins[i].alpha,wins[i].shown ? 1 : 0,wins[i].shown ? 10 : 16)
             if i == over, overSpot >= 0 { wins[i].lit = overSpot }
-            go(&wins[i].hover,i == over && overSpot >= 0 ? 1 : 0,16)
+            go(&wins[i].hover,i == over && overSpot >= 0 ? 1 : 0,18)
             go(&wins[i].press,(waiting && wins[i].hover > 0.2) || (touched == wins[i].id && t-touchedAt < 0.14) ? 1 : 0,28)
             go(&wins[i].bar,(i == over && overBar) || moving ? 1 : 0,14)
             go(&wins[i].held,moving ? 1 : 0,12)
-            go(&wins[i].cursorOn,i == over ? 1 : 0,16)
+            go(&wins[i].cursorOn,i == over ? 1 : 0,18)
+            go(&wins[i].cursorCharge,i == over ? overCharge : 0,26)
         }
         go(&dim,dimGoal,4)
         wins.removeAll { !$0.shown && $0.alpha < 0.02 && $0.kind != .launcher }
@@ -643,29 +507,4 @@ func destination(_ typed:String,youtube:Bool) -> URL? {
     var c = URLComponents(string:youtube ? "https://m.youtube.com/results" : "https://duckduckgo.com/")!
     c.queryItems = [URLQueryItem(name:youtube ? "search_query" : "q",value:t)]
     return c.url
-}
-
-/// Keeps each recognised hand in the same slot from picture to picture.
-struct Hands {
-    var slots:[HandTrack]
-    init(shut:Float = 0.34) { slots = [HandTrack(shut:shut),HandTrack(shut:shut)] }
-    mutating func add(_ readings:[HandReading],head:Pose,at t:Double) {
-        var free = [0,1]
-        let known = readings.prefix(2).compactMap { r in HandTrack.middle(r,head).map { (r,$0) } }
-        var rest:[(HandReading,V3)] = []
-        for (r,c) in known {
-            if let i = free.filter({ slots[$0].alive(t) }).min(by:{ len(slots[$0].center-c) < len(slots[$1].center-c) }),
-               len(slots[i].center-c) < 0.4 {
-                slots[i].add(r,head:head,at:t)
-                free.removeAll { $0 == i }
-            } else { rest.append((r,c)) }
-        }
-        for (r,_) in rest {
-            guard let i = free.first(where:{ !slots[$0].alive(t) }) else { continue }
-            let shut = slots[i].pinch.shut
-            slots[i] = HandTrack(shut:shut)
-            slots[i].add(r,head:head,at:t)
-            free.removeAll { $0 == i }
-        }
-    }
 }

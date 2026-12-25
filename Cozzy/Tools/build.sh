@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build/Payload
 python3 Tools/project.py "${1:-100}"
 node Tests/web.mjs
-swiftc -swift-version 5 App/Optics.swift App/Core.swift Tests/main.swift -o build/logic
+swiftc -swift-version 5 App/Optics.swift App/Core.swift App/Gestures.swift Tests/main.swift -o build/logic
 build/logic
 xcodebuild -project CozzyAR.xcodeproj -target CozzyAR -configuration Release -sdk iphoneos \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO SYMROOT="$PWD/build/products" OBJROOT="$PWD/build/obj" -quiet build

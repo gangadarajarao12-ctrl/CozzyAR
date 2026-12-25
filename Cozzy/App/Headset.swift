@@ -14,8 +14,8 @@ import SwiftUI
     private nonisolated let eyes = HandEye()
     private let arQueue = DispatchQueue(label:"cozzy.room",qos:.userInteractive)
     private var lens = Lens.load()
-    private var desk = Desk(dock:Faces.dock), hands:Hands
-    private let shut:Float
+    private var desk = Desk(dock:Faces.dock), hands:HandGestureEngine
+    private let closeThreshold:Float, releaseGap:Float
     private var anchors:[Int:ARAnchor] = [:]
     private var head = Pose(), cam = SIMD4<Float>(0.72,0.96,0.5,0.5)
     private var regather = false
@@ -42,9 +42,10 @@ import SwiftUI
     init(mode:Mode) {
         self.mode = mode
         renderer = Renderer()
-        let saved = UserDefaults.standard.float(forKey:"handThreshold5")
-        shut = (0.29...0.45).contains(saved) ? saved : 0.34
-        hands = Hands(shut:shut)
+        let preset = HandConfig.preset()
+        closeThreshold = HandConfig.closeThreshold()
+        releaseGap = preset.releaseGap
+        hands = HandGestureEngine(closeThreshold:closeThreshold,releaseGap:releaseGap)
         super.init()
         ar.delegate = self
         ar.delegateQueue = arQueue
@@ -102,7 +103,7 @@ import SwiftUI
     }
     private func fresh() {
         web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil; eyes.code = nil
-        hands = Hands(shut:shut); desk = Desk(dock:Faces.dock); anchors = [:]; painted = [:]; pictures = [:]
+        hands = HandGestureEngine(closeThreshold:closeThreshold,releaseGap:releaseGap); desk = Desk(dock:Faces.dock); anchors = [:]; painted = [:]; pictures = [:]
         bubbles.stop(); typingInto = nil
         eyes.reset()
     }
@@ -143,7 +144,7 @@ import SwiftUI
             if wait > 0 { try? await Task.sleep(for:.seconds(wait)) }
             guard self.running else { return }
             // Windows stay open. They are placed again in front of the viewer once the room is known.
-            self.hands = Hands(shut:self.shut); self.anchors = [:]; self.eyes.reset(); self.regather = true
+            self.hands = HandGestureEngine(closeThreshold:self.closeThreshold,releaseGap:self.releaseGap); self.anchors = [:]; self.eyes.reset(); self.regather = true
             self.runCamera(fresh:true)
         }
     }
@@ -189,7 +190,7 @@ import SwiftUI
             }
         }
         Report.shared.doing("hands")
-        if let r = eyes.take() { hands.add(r.hands,head:r.head,at:r.time) }
+        if let r = eyes.take() { hands.ingest(r.hands,head:r.head,at:r.time) }
         #if targetEnvironment(simulator)
         if mode == .demo { picture = still; steady = true; tracking = "good"; pretend(now) }
         #endif
@@ -201,7 +202,7 @@ import SwiftUI
         Report.shared.doing("games")
         let tips = hands.slots.filter { $0.canPoint(now) && now-$0.tipTime < 0.22 }.compactMap { h -> V3? in
             let d = h.joints[Joint.indexTip].at(now), z = -head.local(d).z
-            guard let m = h.tip, z > 0.2 else { return nil }
+            guard let m = h.tipDepth, z > 0.2 else { return nil }
             return head.p+d*(m/z)
         }
         if bubbles.step(now,head:head,tips:tips) > 0 { pop() }
@@ -460,8 +461,18 @@ import SwiftUI
         return t
     }
     private func hint(_ now:Double,tracking:String,steady:Bool) -> String {
-        let seen = hands.slots.contains { $0.alive(now) }
-        var next = desk.following ? "Look where you want your apps" : (seen ? "Hand found. Pinch an app to open it" : "Hold your hand in front of the camera")
+        let active = hands.slots.first { $0.alive(now) }
+        var next:String
+        if let active {
+            switch active.gestureState {
+            case .pinched: next = "Pinched · Release to click or move to scroll"
+            case .closing: next = "Closing pinch · Keep steady"
+            case .openPalm: next = "Hold palm still for apps"
+            default: next = desk.following ? "Point & pinch an app to open it" : "Hand ready · Pinch to click"
+            }
+        } else {
+            next = desk.following ? "Look ahead or raise your hand" : "Hold your hand in front of the camera"
+        }
         if now-lastPicture > 1.5 && mode == .live { next = "Waiting for the camera" }
         else if !steady && mode == .live { next = tracking == "too dark or plain" ? "Turn on a light or look around" : "Look around slowly" }
         if now < messageUntil { next = message }
@@ -522,8 +533,7 @@ import SwiftUI
             let s = w.spots.indices.contains(w.lit) ? w.spots[w.lit] : Spot(id:"",c:V2(0,0),h:V2(0.01,0.01))
             d.spot = SIMD4(s.c.x*k,s.c.y*k,s.h.x*k,s.h.y*k)
             d.state = SIMD4(w.hover,w.press,w.bar,w.held)
-            let shut = hands.slots.contains { $0.pinch.closed && $0.alive(now) }
-            d.cursor = SIMD4(w.cursor.x*k,w.cursor.y*k,w.cursorOn,shut ? 1 : 0)
+            d.cursor = SIMD4(w.cursor.x*k,w.cursor.y*k,w.cursorOn,w.cursorCharge)
             d.look = SIMD4(w.kind == .launcher ? 0 : 1,content,w.kind == .keyboard || w.kind == .memory ? 0.55 : 1,0)
             if let v = w.view { d.view = SIMD4(v.c.x*k,v.c.y*k,v.h.x*k,v.h.y*k) }
             d.bar = SIMD4(w.barAt.x*k,w.barAt.y*k,Win.barHalf.x*k,Win.barHalf.y*k)
@@ -579,12 +589,13 @@ import SwiftUI
             bones.append(list)
             let showTips = h.canPoint(now)
             let away = V2(9,9), a = showTips ? (index ?? away) : away, b = showTips ? (thumb ?? away) : away
-            let look = SIMD4(list.isEmpty ? 0 : h.fade(now),h.pinch.closed ? 1 : 0,h.size,h.depth ?? 0)
+            let charge = h.pinch.closed ? Float(1.0) : h.pinch.progress
+            let look = SIMD4(list.isEmpty ? 0 : h.fade(now),charge,h.palmScale,h.depth ?? 0)
             let tips = SIMD4(a.x,a.y,b.x,b.y)
             if i == 0 { u.handA = look; u.tipsA = tips } else { u.handB = look; u.tipsB = tips }
         }
         if desk.palm > 0, let c = head.project(hands.slots[desk.palmHand].center) {
-            u.palm = SIMD4(c.x,c.y,hands.slots[desk.palmHand].size*0.55,desk.palm)
+            u.palm = SIMD4(c.x,c.y,hands.slots[desk.palmHand].palmScale*0.55,desk.palm)
         }
         return (u,bones)
     }
@@ -594,9 +605,9 @@ import SwiftUI
         (0,5,0.17,0.13),(0,9,0.17,0.13),(0,13,0.17,0.12),(0,17,0.16,0.11),(5,9,0.12,0.12),(9,13,0.12,0.11),(13,17,0.11,0.10),(2,5,0.11,0.11),
         (5,6,0.115,0.10),(6,7,0.10,0.09),(7,8,0.09,0.078),(9,10,0.115,0.10),(10,11,0.10,0.09),(11,12,0.09,0.078),
         (13,14,0.11,0.095),(14,15,0.095,0.085),(15,16,0.085,0.075),(17,18,0.095,0.085),(18,19,0.085,0.075),(19,20,0.075,0.068)]
-    private static func bones(_ h:HandTrack,_ head:Pose,_ time:Double,_ now:Double) -> ([Bone],V2?,V2?) {
+    private static func bones(_ h:TrackedHand,_ head:Pose,_ time:Double,_ now:Double) -> ([Bone],V2?,V2?) {
         let points = (0..<21).map { i in now-h.ok[i] < 0.40 ? head.project(h.joints[i].at(time)) : nil }
-        let s = h.size
+        let s = h.palmScale
         let list = links.compactMap { a,b,r0,r1 -> Bone? in
             guard let p = points[a], let q = points[b] else { return nil }
             return Bone(ab:SIMD4(p.x,p.y,q.x,q.y),r:SIMD4(r0*s,r1*s,0.07*s,0))
@@ -626,7 +637,7 @@ import SwiftUI
         let front = desk.apps.last ?? desk[Desk.dockID]!
         let at = head.project(front.pose.p+front.pose.x*0.08+front.pose.y*(-0.08)-head.p) ?? V2(0,0)
         let joints = shape.map { Optional(at+$0*0.21) }
-        hands.add([HandReading(joints:joints,depth:0.45,tipDepth:nil)],head:head,at:now)
+        hands.ingest([HandObservation(joints:joints,side:.right,depth:0.45,tipDepth:nil)],head:head,at:now)
     }
     #endif
 }

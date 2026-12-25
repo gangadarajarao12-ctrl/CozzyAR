@@ -31,6 +31,7 @@ struct Home: View {
     let open:(Headset.Mode)->Void
     @State private var blocked = false
     @State private var signing = false
+    @State private var handSetup = false
     @State private var report = Report.shared.last
     private var version:String {
         let i = Bundle.main.infoDictionary
@@ -64,15 +65,22 @@ struct Home: View {
                 step("arrow.up.and.down.and.arrow.left.and.right","Pinch the bar to move a window. Use two hands to resize it.")
                 step("hand.raised.fill","Hold an open palm still to show or hide your apps.")
                 step("gamecontroller.fill","DualShock 4 works too: stick aim, Cross click, Triangle recenter.")
-                HStack(spacing:18) {
+                HStack(spacing:16) {
+                    Button("Calibrate hands") { openHands() }
                     Button("Sign in to websites") { signing = true }
                     Button("Check lenses") { open(.grid) }
                     if let report { ShareLink("Report",item:report) }
                 }.font(.callout).padding(.top,6)
-            }.frame(maxWidth:380,alignment:.leading)
+            }.frame(maxWidth:420,alignment:.leading)
         }
         .padding(24)
         .sheet(isPresented:$signing) { SignIn() }
+        .fullScreenCover(isPresented:$handSetup) { HandSetupView() }
+    }
+    private func openHands() {
+        Task { @MainActor in
+            if await AVCaptureDevice.requestAccess(for:.video) { handSetup = true } else { blocked = true }
+        }
     }
     private func step(_ icon:String,_ text:String) -> some View {
         HStack(spacing:14) { Image(systemName:icon).font(.title3).frame(width:32); Text(text).font(.body) }
