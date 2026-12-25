@@ -34,7 +34,7 @@ import SwiftUI
     private var pcStatus = "", pcFrame:CVPixelBuffer?, pcOn = false, pcRight = false, pcTries = 0.0
     private var pcOrigin = V3(0,0,0), pcHolding = false, pcHoldAt = V2(0.5,0.5), pcHoldSent = 0.0
     // Controller & ambient status.
-    private var padAim = V2(0,0), padPrev = (a:false,b:false,x:false,y:false,menu:false), padScrollAt = 0.0
+    private var padAim = V2(0,0), padPrev = (a:false,b:false,x:false,y:false,menu:false), padScrollAt = 0.0, padAt = -1.0
     private var lastHoverID = -1, lastHoverSpot = -1
     private var clockText = "", clockAt = -100.0
     private let clockFmt:DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm a"; return f }()
@@ -259,8 +259,9 @@ import SwiftUI
         return clockText
     }
     private func stepController(_ now:Double) {
+        let dt = Float(padAt < 0 ? 1.0/60 : min(0.05,max(0.004,now-padAt)))
+        padAt = now
         guard let pad = GCController.controllers().first?.extendedGamepad else { return }
-        let dt = Float(1.0/60)
         let sx = abs(pad.leftThumbstick.xAxis.value) > 0.14 ? pad.leftThumbstick.xAxis.value : 0
         let sy = abs(pad.leftThumbstick.yAxis.value) > 0.14 ? pad.leftThumbstick.yAxis.value : 0
         padAim.x = min(0.55,max(-0.55,padAim.x+sx*dt*0.75))
@@ -312,7 +313,7 @@ import SwiftUI
             }
         }
         if pad.leftShoulder.isPressed || pad.rightShoulder.isPressed {
-            let delta:Float = pad.rightShoulder.isPressed ? 0.018 : -0.018
+            let delta:Float = (pad.rightShoulder.isPressed ? 1.1 : -1.1)*dt
             if let id = target?.0.id ?? web.live ?? desk.apps.last?.id, id != Desk.dockID {
                 desk.change(id) { $0.sizeGoal = min(3.2,max(0.55,$0.sizeGoal+delta)) }
             }
