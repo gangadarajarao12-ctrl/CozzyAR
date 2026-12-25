@@ -15,7 +15,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
     private static let maxLiveWindows = 6
     private static let maxWarmViews = 8
 
-    private final class Surface {
+    @MainActor private final class Surface {
         let pair = PairView(), clip = UIView(), sheet = UIView()
         var activeTabID:Int
         var live = true

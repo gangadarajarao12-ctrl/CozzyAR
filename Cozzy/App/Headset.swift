@@ -536,7 +536,7 @@ import SwiftUI
         if padEngine.pcGameMode {
             next = "PC Gamepad Mode · Hold Share + Options (0.8s) for mouse/AR"
         } else if padEngine.reticle.exitProgress > 0.05 {
-            if padInput.menu && padInput.options {
+            if pad.menu && pad.options {
                 next = "Toggling PC Gamepad Mode (\(Int((padEngine.reticle.exitProgress*100).rounded()))%)"
             } else {
                 next = "Hold Options or Share to exit (\(Int((padEngine.reticle.exitProgress*100).rounded()))%)"
