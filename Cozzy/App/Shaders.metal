@@ -242,19 +242,20 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
         float bar = (1.0-smoothstep(-aa,aa,boxSDF(g,gh,gh.y)))*alpha*(0.50+0.42*w.state.z);
         color = mix(color,float3(0.97),bar);
         solid = mix(solid,1.0,bar);
-        // Contracting spatial cursor reticle showing live pinch charge (w.cursor.w = 0...1).
+        // Calm Vision Pro-style cursor bead: soft halo + delicate pearl-to-mint dot (no harsh rings).
         float ring = length(p-w.cursor.xy)/along;
         float charge = saturate(w.cursor.w);
-        float3 reticleTint = mix(float3(1.0),float3(0.45,1.0,0.84),smoothstep(0.25,0.95,charge));
-        float outerR = mix(0.0110,0.0058,charge);
-        float outerRing = (1.0-smoothstep(0.0012,0.0012+px*1.8,abs(ring-outerR)))*w.cursor.z*0.78*alpha;
-        float centerDot = (1.0-smoothstep(0.0028-px,0.0028+px,ring))*w.cursor.z*(0.45+0.55*charge)*alpha;
-        float dotMask = saturate(max(outerRing,centerDot));
-        color = mix(color,reticleTint,dotMask);
-        solid = mix(solid,1.0,dotMask);
+        float3 reticleTint = mix(float3(1.0),float3(0.48,1.0,0.85),smoothstep(0.28,0.95,charge));
+        float halo = exp(-ring*ring*16000.0)*w.cursor.z*(0.16+0.26*charge)*alpha;
+        float dotSize = mix(0.0046,0.0062,charge);
+        float centerDot = (1.0-smoothstep(dotSize-px*1.5,dotSize+px*1.5,ring))*w.cursor.z*(0.58+0.38*charge)*alpha;
+        color += reticleTint*halo;
+        color = mix(color,reticleTint,centerDot);
+        solid = mix(solid,1.0,saturate(centerDot+halo*0.5));
     }
 
-    // Hands. Soft spatial-glass silhouette with live pinch progress ring between fingertips.
+    // Hands: clean natural passthrough (no irritating outline wires around the palm).
+    // Only soft luminous pinch feedback between thumb & index fingertips.
     float2 fc = q/fieldSpan*0.5+0.5;
     if (all(fc > 0.0) && all(fc < 1.0)) {
         float2 field = shape.sample(s,fc).rg;
@@ -284,42 +285,43 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
             color = mix(color,own,cover*inside*on);
             solid = mix(solid,1.0,cover*inside*on);
 
-            // Delicate pearlescent rim that warms into mint-cyan as pinch closes.
-            float3 tint = mix(float3(0.94,0.97,1.0),float3(0.46,1.0,0.84),smoothstep(0.25,0.98,charge));
-            float line = 1.0-smoothstep(0.0010,0.0010+px*2.0,abs(d));
-            color = mix(color,tint,line*on*(0.42+0.34*charge));
-            solid = mix(solid,1.0,line*on*(0.42+0.34*charge));
-            color += tint*(0.06+0.10*charge)*on*exp(-abs(d)*85.0);
-
-            // Live fingertips + contracting pinch ring halfway between thumb and index.
+            // Soft minimal fingertip glow + luminous bead blooming between thumb & index on pinch.
+            float3 tint = mix(float3(0.96,0.98,1.0),float3(0.48,1.0,0.85),smoothstep(0.28,0.96,charge));
             float2 iTip = u.tips[h].xy, tTip = u.tips[h].zw;
             bool bothTips = all(iTip < float2(5.0)) && all(tTip < float2(5.0));
             for (int n=0;n<2;n++) {
                 float2 tip = n == 0 ? iTip : tTip;
-                float r = length(q-tip), size0 = 0.0068+0.0022*charge;
-                color += tint*(0.16+0.18*charge)*on*exp(-r*r*2200.0);
-                float full = (1.0-smoothstep(size0-px,size0+px,r))*on*0.88;
-                color = mix(color,tint,full);
-                solid = mix(solid,1.0,full);
+                float r = length(q-tip);
+                float tipGlow = exp(-r*r*3800.0)*on*(0.14+0.20*charge);
+                float tipCore = (1.0-smoothstep(0.0032-px,0.0032+px,r))*on*(0.35+0.50*charge);
+                color += tint*tipGlow;
+                color = mix(color,tint,tipCore);
+                solid = mix(solid,1.0,saturate(tipCore));
             }
-            if (bothTips && charge > 0.20) {
+            if (bothTips && charge > 0.25) {
                 float2 mid = (iTip+tTip)*0.5;
                 float mr = length(q-mid);
-                float ringSize = mix(0.024,0.009,charge);
-                float arc = (1.0-smoothstep(0.0016,0.0016+px*1.8,abs(mr-ringSize)))*on*smoothstep(0.20,0.45,charge)*0.85;
-                color = mix(color,tint,arc);
-                solid = mix(solid,1.0,arc);
+                float bloom = smoothstep(0.25,0.95,charge);
+                color += tint*exp(-mr*mr*mix(1200.0,3200.0,bloom))*on*bloom*0.42;
+                float beadR = mix(0.0025,0.0058,bloom);
+                float bead = (1.0-smoothstep(beadR-px*1.5,beadR+px*1.5,mr))*on*bloom*0.82;
+                color = mix(color,tint,bead);
+                solid = mix(solid,1.0,bead);
             }
         }
     }
-    // Progress ring while an open palm is held still.
+    // Calm translucent arc while an open palm is held still to show/hide apps.
     if (u.palm.w > 0.0) {
         float2 k = q-u.palm.xy;
-        float ring = 1.0-smoothstep(0.004,0.004+px*2.0,abs(length(k)-u.palm.z));
+        float pr = length(k);
+        float arcR = u.palm.z*0.82;
+        float ring = 1.0-smoothstep(0.0018,0.0018+px*2.2,abs(pr-arcR));
         float turn = fract(atan2(k.x,k.y)/6.2831853+1.0);
-        float full = ring*(turn < u.palm.w ? 0.95 : 0.22);
-        color = mix(color,float3(1.0),full);
-        solid = mix(solid,1.0,full);
+        float lead = 1.0-smoothstep(u.palm.w-0.01,u.palm.w+0.02,turn);
+        float alphaArc = ring*(0.10+0.68*lead)*smoothstep(0.0,0.18,u.palm.w);
+        color += float3(0.75,0.96,0.94)*ring*lead*0.18;
+        color = mix(color,float3(0.95,0.99,1.0),alphaArc);
+        solid = mix(solid,1.0,alphaArc);
     }
 
     float noise = fract(52.9829189*fract(dot(in.position.xy,float2(0.06711056,0.00583715))))-0.5;

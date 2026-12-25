@@ -118,7 +118,8 @@ struct Win {
     }
     func part(_ p:V2) -> Part {
         func inside(_ c:V2,_ h:V2,_ extra:Float) -> Bool { abs(p.x-c.x) < h.x+extra && abs(p.y-c.y) < h.y+extra }
-        let near = spots.indices.filter { inside(spots[$0].c,spots[$0].h,0.008) }.min { len(spots[$0].c-p) < len(spots[$1].c-p) }
+        // Generous hit padding (Vision Pro HIG) keeps small buttons effortless to click.
+        let near = spots.indices.filter { inside(spots[$0].c,spots[$0].h,0.014) }.min { len(spots[$0].c-p) < len(spots[$1].c-p) }
         if let near { return .spot(near) }
         if let view, inside(view.c,view.h,0) { return .view }
         if inside(barAt,Win.barHalf,0.022) { return .bar }
@@ -151,6 +152,7 @@ struct Desk {
     private(set) var dim:Float = 0
     var dimGoal:Float = 0
     var aimMode:AimMode = .handRay
+    var isScrolling:Bool { grab?.mode == .scrolling }
 
     private var next = 1, started = -1.0, last = -1.0, calm = 0.0, look = V3(0,0,-1)
     private var grab:Grab?, resize:(hand:Int,spread:Float,size:Float)?
@@ -316,9 +318,13 @@ struct Desk {
                     } else { resize = nil }
                 } else {
                     let moved = len(ray-g.origin)
-                    if g.mode == .waiting, moved > (g.part == .view ? 0.040 : 0.055) {
-                        if g.part == .view { g.mode = .scrolling; events.append(.dragBegan(g.id,wins[i].inView(g.grip))) }
-                        else if wins[i].kind != .keyboard { g.mode = .moving; events.append(.grabbed(g.id)) }
+                    // Never hijack a button/app-icon pinch into moving the dock or window.
+                    if g.mode == .waiting {
+                        if g.part == .view, moved > 0.026 {
+                            g.mode = .scrolling; events.append(.dragBegan(g.id,wins[i].inView(g.grip)))
+                        } else if g.part == .bar || g.part == .glass, moved > 0.055, wins[i].kind != .keyboard {
+                            g.mode = .moving; events.append(.grabbed(g.id))
+                        }
                     }
                     if g.mode == .moving {
                         var pull:Float = 1

@@ -70,7 +70,7 @@ s.run(0.3) { _ in [hand(at:b,gap:0.12)] }
 check(s.events.isEmpty && s.desk[0]!.press > 0.8,"pinch presses without clicking yet")
 s.run(0.3) { _ in [hand(at:b,gap:0.9)] }
 check(s.events == [.tap(0,"b")],"opening the fingers clicks once")
-s.run(1) { t in [hand(at:b,gap:0.42+0.03*Float(sin(t*40)))] }
+s.run(1) { t in [hand(at:b,gap:0.55+0.03*Float(sin(t*40)))] }
 check(s.events.count == 1,"half closed fingers never click")
 s = Sim(); s.place(); s.events = []
 s.run(0.4) { _ in [hand(at:b,gap:0.9)] }; s.run(0.25) { _ in [hand(at:b,gap:0.12)] }; s.run(0.8) { _ in [] }
@@ -170,12 +170,15 @@ hs.ingest([hand(at:V2(-0.3,0),gap:1,side:.left),hand(at:V2(0.3,0),gap:1,side:.ri
 hs.ingest([hand(at:V2(0.31,0),gap:1,side:.left),hand(at:V2(-0.31,0),gap:1,side:.right)],head:Pose(),at:1.03)
 check(hs.slots[0].side == .left && hs.slots[1].side == .right && hs.slots[0].center.x > 0,"chirality locks left and right hands even when they cross")
 
-var pm = PinchMachine(close:0.28,releaseGap:0.15)
+var pm = PinchMachine(close:0.38,releaseGap:0.14)
 check(pm.step((0.05,1.0),at:1.0) == .none && !pm.closed,"one collapsed fingertip sample does not start a pinch")
 check(pm.step((0.08,1.0),at:1.04) == .began && pm.closed && pm.progress == 1,"two confident samples start a pinch")
-check(pm.step((0.95,0.20),at:1.08) == .none && pm.closed,"low-confidence spike does not release a pinch")
-check(pm.step((1.0,1.0),at:1.12) == .none && pm.closed,"one open outlier does not release a pinch")
-check(pm.step((1.0,1.0),at:1.16) == .ended && !pm.closed,"two confident open samples release once")
+check(pm.step((0.95,0.12),at:1.08) == .none && pm.closed,"very low-confidence spike does not release a pinch")
+check(pm.step((0.95,1.0),at:1.12) == .ended && !pm.closed,"wide confident opening releases cleanly")
+var gentleOpen = PinchMachine(close:0.38,releaseGap:0.14)
+_ = gentleOpen.step((0.15,1.0),at:1.0); _ = gentleOpen.step((0.15,1.0),at:1.04)
+check(gentleOpen.step((0.55,1.0),at:1.08) == .none && gentleOpen.closed,"single borderline open frame holds the pinch")
+check(gentleOpen.step((0.58,1.0),at:1.12) == .ended && !gentleOpen.closed,"two borderline open frames release cleanly")
 
 var sep = PinchMachine(close:0.28,releaseGap:0.15)
 _ = sep.step((0.15,1.0),at:2.0)
@@ -212,15 +215,67 @@ check(tilted.palmScale > 0.10,"tilted palm keeps stable scale from finger spans"
 let btn = Spot(id:"ok",c:V2(0.10,0.05),h:V2(0.04,0.04))
 let snapped = snapToSpot(V2(0.12,0.06),spots:[btn])!
 check(snapped.spot == 0 && len(snapped.point-btn.c) < len(V2(0.12,0.06)-btn.c),"magnetic snap gently pulls hover toward button center")
-let cal = PinchMachine.calibratedThreshold(openSample:0.92,closedSample:0.14)
-check(cal > 0.35 && cal < 0.45,"2-tap auto-calibration computes personal threshold")
+// Realistic back-of-hand pinch (0.34 gap + 0.24 contact dip) still triggers cleanly without LiDAR wall-bleed penalty.
+var realPinch = PinchMachine(close:0.38,releaseGap:0.14)
+_ = realPinch.step((0.88,0.8),at:5.0)
+_ = realPinch.step((0.34,0.6),at:5.04)
+check(realPinch.step((0.34,0.24),at:5.08) == .began && realPinch.closed,"back-of-hand pinch with contact confidence dip still triggers")
+var wallBleed = hand(at:V2(0,0),gap:0.28,tipDepth:0.42)
+wallBleed.thumbDepth = 1.25
+check((wallBleed.pinchMetric?.value ?? 1) < 0.32,"noisy LiDAR background depth behind a fingertip does not block a pinch")
 
-// LiDAR 3D depth separation guard rejects fake 2D overlaps across different depths.
-var falseOverlap = hand(at:V2(0,0),gap:0.10,tipDepth:0.42)
-falseOverlap.thumbDepth = 0.58
-var realTouch = hand(at:V2(0,0),gap:0.10,tipDepth:0.42)
-realTouch.thumbDepth = 0.43
-check((falseOverlap.pinchMetric?.value ?? 0) > (realTouch.pinchMetric?.value ?? 1) + 0.15,"LiDAR depth separation penalizes fake 2D finger overlaps")
+// App-icon pinch never turns into dragging the dock even if hand drifts during release.
+var iconDrift = Sim(); iconDrift.place(); let ib = iconDrift.spot(0,V2(0.15,0.05)); iconDrift.events = []
+iconDrift.run(0.35) { _ in [hand(at:ib,gap:0.9)] }
+iconDrift.run(0.22) { _ in [hand(at:ib,gap:0.15)] }
+iconDrift.run(0.22) { _ in [hand(at:ib+V2(0.08,-0.06),gap:0.15)] }
+iconDrift.run(0.25) { _ in [hand(at:ib+V2(0.08,-0.06),gap:0.9)] }
+check(iconDrift.events == [.tap(0,"b")],"drifting slightly while pinching an app icon still clicks instead of moving the dock")
+
+let cal = PinchMachine.calibratedThreshold(openSample:0.92,closedSample:0.26)
+check(cal > 0.45 && cal < 0.56,"2-tap auto-calibration computes personal threshold")
+
+// MediaPipe 3D metric worldLandmarks: real 3D pinch, fake 2D crossing rejection, cm readout, 3D palm & open palm.
+func worldHand(thumb:V3,index:V3,extended:Bool = false) -> [V3?] {
+    var w:[V3?] = Array(repeating:V3(0,0,0),count:21)
+    w[0] = V3(0,0,0)                      // wrist
+    w[5] = V3(-0.032,0.085,0)             // index MCP
+    w[6] = V3(-0.032,0.115,0)             // index PIP
+    w[9] = V3(0,0.090,0)                  // middle MCP
+    w[10] = V3(0,0.125,0)                 // middle PIP
+    w[12] = V3(0,extended ? 0.165 : 0.120,0)
+    w[13] = V3(0.028,0.082,0)             // ring MCP
+    w[14] = V3(0.028,0.112,0)
+    w[16] = V3(0.028,extended ? 0.150 : 0.110,0)
+    w[17] = V3(0.052,0.070,0)             // pinky MCP
+    w[18] = V3(0.052,0.095,0)
+    w[20] = V3(0.052,extended ? 0.128 : 0.094,0)
+    w[4] = thumb
+    w[8] = index
+    return w
+}
+var mpPinch = hand(at:V2(0,0),gap:0.90)
+mpPinch.engine = .mediapipe
+mpPinch.worldPoints = worldHand(thumb:V3(-0.020,0.130,0),index:V3(-0.025,0.145,0))
+check((mpPinch.pinchMeters ?? 1) < 0.025 && (mpPinch.pinchMetric?.value ?? 1) < 0.25,"MediaPipe 3D detects real metric pinch even if 2D points look open")
+
+var mpFake2DOverlap = hand(at:V2(0,0),gap:0.05)
+mpFake2DOverlap.engine = .mediapipe
+mpFake2DOverlap.worldPoints = worldHand(thumb:V3(-0.025,0.145,0),index:V3(-0.025,0.145,-0.075))
+check((mpFake2DOverlap.pinchMeters ?? 0) > 0.07 && (mpFake2DOverlap.pinchMetric?.value ?? 0) > 0.60,"MediaPipe 3D rejects fake 2D crossing separated by depth")
+
+var mpOpenPalm = hand(at:V2(0,0),gap:0.10)
+mpOpenPalm.engine = .mediapipe
+mpOpenPalm.worldPoints = worldHand(thumb:V3(-0.085,0.060,0),index:V3(-0.032,0.158,0),extended:true)
+check(mpOpenPalm.isOpenPalm,"MediaPipe 3D recognizes open palm from metric bone lengths")
+
+var mpTilt = hand(at:V2(0,0),gap:0.90)
+mpTilt.engine = .mediapipe
+mpTilt.worldPoints = worldHand(thumb:V3(-0.020,0.130,0),index:V3(-0.025,0.145,0))
+mpTilt.worldPoints?[5] = V3(0,0.085,0)
+mpTilt.worldPoints?[17] = V3(0,0.085,0.06)
+check((mpTilt.palmScale3D ?? 0) > 0.08,"MediaPipe 3D palm scale remains stable when hand rotates sideways")
+check(TrackerMode.allCases == [.fusion,.mediapipe3D,.appleVision],"tracker mode exposes Fusion, 3D MP, and Vision")
 
 // Mid-pinch tip occlusion, dim room, keyboard placement, cinema reach, FOV, touch latency.
 var occludedPinch = Sim(); occludedPinch.place(); let oc = occludedPinch.spot(0,V2(0.15,0.05)); occludedPinch.events = []

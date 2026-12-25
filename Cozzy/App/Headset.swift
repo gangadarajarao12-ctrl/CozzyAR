@@ -35,7 +35,7 @@ import SwiftUI
     private var pcOrigin = V3(0,0,0), pcHolding = false, pcHoldAt = V2(0.5,0.5), pcHoldSent = 0.0
     // Controller & ambient status.
     private var padAim = V2(0,0), padPrev = (a:false,b:false,x:false,y:false,menu:false), padScrollAt = 0.0, padAt = -1.0
-    private var lastHoverID = -1, lastHoverSpot = -1
+    private var lastHoverID = -1, lastHoverSpot = -1, wasPinched = false
     private var clockText = "", clockAt = -100.0
     private let clockFmt:DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm a"; return f }()
     // Smooth scroll inertia (Meta Quest / iOS feel).
@@ -49,6 +49,7 @@ import SwiftUI
         releaseGap = preset.releaseGap
         hands = HandGestureEngine(closeThreshold:closeThreshold,releaseGap:releaseGap)
         desk.aimMode = HandConfig.aimMode()
+        eyes.trackerMode = HandConfig.trackerMode()
         super.init()
         ar.delegate = self
         ar.delegateQueue = arQueue
@@ -207,6 +208,9 @@ import SwiftUI
         if mode == .demo { picture = still; steady = true; tracking = "good"; pretend(now) }
         #endif
 
+        let isPinchedNow = hands.slots.contains { $0.pinch.closed && $0.alive(now) }
+        if isPinchedNow && !wasPinched { bump.impactOccurred(intensity:0.55) }
+        wasPinched = isPinchedNow
         for event in desk.step(now,head:head,steady:steady,hands:&hands.slots) { react(event,now) }
         for id in anchors.keys where desk[id] == nil { unpin(id) }
         painted = painted.filter { desk[$0.key] != nil }; pictures = pictures.filter { desk[$0.key] != nil }
@@ -239,7 +243,14 @@ import SwiftUI
         if !renderer.render(view,hand,sheets,orbs,picture,bones,together:showing) { Report.shared.skip() }
         let heatNow = ProcessInfo.processInfo.thermalState.rawValue
         eyes.hot = heatNow >= ProcessInfo.ThermalState.serious.rawValue
-        Report.shared.frame("room \(tracking), windows \(desk.apps.count), heat \(heatNow)")
+        let diag:String
+        if let active = hands.slots.first(where:{ $0.alive(now) }) {
+            let cm = active.pinchMeters.map { String(format:" %.1fcm",$0*100) } ?? ""
+            diag = ", \(active.engine.rawValue)\(cm) \(active.pinch.debugReason)"
+        } else {
+            diag = ", \(eyes.lastEngine)"
+        }
+        Report.shared.frame("room \(tracking), windows \(desk.apps.count), heat \(heatNow)\(diag)")
     }
 
     // What happens.
@@ -494,12 +505,16 @@ import SwiftUI
         let active = hands.slots.first { $0.alive(now) }
         let style = desk.aimMode == .gazePinch ? "Look + Pinch" : "Hand Ray"
         var next:String
-        if let active {
+        if desk.isScrolling {
+            next = "Scrolling · Release when done"
+        } else if let active {
+            let tag = active.engine == .mediapipe ? "3D" : "2D"
+            let cm = active.pinchMeters.map { String(format:" %.1fcm",$0*100) } ?? ""
             switch active.gestureState {
-            case .pinched: next = "Pinched · Release to click or move to scroll"
-            case .closing: next = "Closing pinch · Keep steady"
+            case .pinched: next = "Pinched (\(tag)\(cm)) · Release to open or move to scroll"
+            case .closing: next = "Closing pinch (\(tag)\(cm))..."
             case .openPalm: next = "Hold palm still for apps"
-            default: next = "\(style) · Pinch to click"
+            default: next = "\(tag)\(cm) · \(active.pinch.debugReason)"
             }
         } else {
             next = desk.following ? "\(style) · Raise hand to pick an app" : "Hold hand in view (\(style))"

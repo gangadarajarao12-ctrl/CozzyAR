@@ -7,22 +7,43 @@ import Foundation
 enum HandSide: Int, Equatable { case unknown = 0, left = 1, right = 2 }
 
 /// Sensitivity preset chosen in the live Hand Setup screen.
+/// Tuned for real rear-camera back-of-hand pinches (Vision 2D tips rarely reach 0.15 when occluded).
 enum PinchPreset: String, CaseIterable {
     case easy, balanced, strict
     var defaultClose: Float {
         switch self {
-        case .easy: return 0.36
-        case .balanced: return 0.28
-        case .strict: return 0.22
+        case .easy: return 0.48
+        case .balanced: return 0.38
+        case .strict: return 0.28
         }
     }
     var releaseGap: Float {
         switch self {
-        case .easy: return 0.14
-        case .balanced: return 0.15
+        case .easy: return 0.12
+        case .balanced: return 0.14
         case .strict: return 0.16
         }
     }
+}
+
+/// Tracking backend selection: Fusion (MediaPipe 3D first + Vision fallback), pure MediaPipe 3D, or pure Apple Vision.
+enum TrackerMode: String, CaseIterable {
+    case fusion
+    case mediapipe3D
+    case appleVision
+    var label: String {
+        switch self {
+        case .fusion: return "Fusion"
+        case .mediapipe3D: return "3D MP"
+        case .appleVision: return "Vision"
+        }
+    }
+}
+
+/// Identifies which detector produced a given observation for live diagnostics and telemetry.
+enum HandEngineTag: String, Equatable {
+    case vision = "VIS"
+    case mediapipe = "MP3D"
 }
 
 /// Hand aiming style: Apple Vision Pro-style Look + Pinch (head gaze + casual hand pinch),
@@ -43,32 +64,67 @@ struct JointSample: Equatable {
     var conf: Float
 }
 
-/// One recognized hand in one camera picture, with per-joint confidence and chirality.
+/// One recognized hand in one camera picture, with per-joint confidence, optional 3D world landmarks (meters), and chirality.
 struct HandObservation {
     var samples: [JointSample?]   // 21 joints in Joint order
     var side: HandSide
     var depth: Float?             // metres from camera to palm (LiDAR filtered)
     var tipDepth: Float?          // metres from camera to index fingertip (LiDAR filtered)
-    var thumbDepth: Float?        // metres from camera to thumb fingertip (LiDAR filtered)
+    var thumbDepth: Float?        // retained for compat only; never used to penalize pinch
+    var worldPoints: [V3?]?       // 21 true 3D metric coordinates in meters (MediaPipe worldLandmarks)
+    var engine: HandEngineTag     // detector that produced this hand
 
     /// Compatibility helper for code/tests passing bare positions (default confidence 1.0).
-    init(samples: [JointSample?], side: HandSide = .unknown, depth: Float? = nil, tipDepth: Float? = nil, thumbDepth: Float? = nil) {
+    init(samples: [JointSample?], side: HandSide = .unknown, depth: Float? = nil, tipDepth: Float? = nil, thumbDepth: Float? = nil, worldPoints: [V3?]? = nil, engine: HandEngineTag = .vision) {
         self.samples = samples
         self.side = side
         self.depth = depth
         self.tipDepth = tipDepth
         self.thumbDepth = thumbDepth
+        self.worldPoints = worldPoints
+        self.engine = engine
     }
 
-    init(joints: [V2?], side: HandSide = .unknown, depth: Float? = nil, tipDepth: Float? = nil, thumbDepth: Float? = nil, conf: Float = 1.0) {
+    init(joints: [V2?], side: HandSide = .unknown, depth: Float? = nil, tipDepth: Float? = nil, thumbDepth: Float? = nil, worldPoints: [V3?]? = nil, engine: HandEngineTag = .vision, conf: Float = 1.0) {
         self.samples = joints.map { $0.map { JointSample(pos: $0, conf: conf) } }
         self.side = side
         self.depth = depth
         self.tipDepth = tipDepth
         self.thumbDepth = thumbDepth
+        self.worldPoints = worldPoints
+        self.engine = engine
     }
 
-    func pos(_ i: Int, minConf: Float = 0.25) -> V2? {
+    func world(_ i: Int) -> V3? {
+        guard let wp = worldPoints, wp.indices.contains(i), let p = wp[i],
+              p.x.isFinite, p.y.isFinite, p.z.isFinite else { return nil }
+        return p
+    }
+
+    /// True 3D palm scale in meters when MediaPipe worldLandmarks are available.
+    var palmScale3D: Float? {
+        func span3(_ a: Int, _ b: Int) -> Float {
+            guard let p = world(a), let q = world(b) else { return 0 }
+            return len(p - q)
+        }
+        let s = max(
+            span3(0, Joint.indexBase),
+            span3(0, Joint.middleBase),
+            span3(Joint.indexBase, Joint.littleBase) * 1.32,
+            span3(Joint.indexBase, 6) * 2.25,
+            span3(Joint.middleBase, 10) * 2.10
+        )
+        return s > 0.03 ? s : nil
+    }
+
+    /// Physical thumb-to-index tip distance in meters (only when true 3D worldLandmarks are available).
+    var pinchMeters: Float? {
+        guard let t = world(Joint.thumbTip), let idx = world(Joint.indexTip) else { return nil }
+        let d = len(t - idx)
+        return d.isFinite ? d : nil
+    }
+
+    func pos(_ i: Int, minConf: Float = 0.20) -> V2? {
         guard samples.indices.contains(i), let s = samples[i], s.conf >= minConf,
               s.pos.x.isFinite, s.pos.y.isFinite else { return nil }
         return s.pos
@@ -95,37 +151,42 @@ struct HandObservation {
         )
     }
 
-    /// Weighted thumb-to-index proximity normalized by palm scale (smaller = tighter pinch).
-    /// Blends tip-to-tip and tip-to-DIP distance to reject accidental 2D overlaps during hand roll.
+    /// Pure thumb-tip to index-tip distance normalized by rigid palm scale.
+    /// Uses true 3D metric worldLandmarks (meters) when MediaPipe provides them, rejecting fake 2D overlaps across depth.
+    /// Falls back cleanly to 2D Vision tips without DIP blending or noisy LiDAR fingertip depth.
     var pinchMetric: (value: Float, quality: Float)? {
+        if let s3 = palmScale3D, let d3 = pinchMeters {
+            let metric = d3 / s3
+            guard metric.isFinite else { return nil }
+            let rawQ = (conf(Joint.thumbTip) + conf(Joint.indexTip)) * 0.5
+            let q = rawQ > 0 ? max(0.30, rawQ) : 0.90
+            return (metric, q)
+        }
         let s = palmScale
-        guard s > 0.025,
-              let tTip = pos(Joint.thumbTip, minConf: 0.30),
-              let iTip = pos(Joint.indexTip, minConf: 0.30) else { return nil }
-        let dTip = len(tTip - iTip) / s
-        var metric = dTip
-        var q = min(conf(Joint.thumbTip), conf(Joint.indexTip))
-        if let iDip = pos(7, minConf: 0.30) {
-            let dDip = len(tTip - iDip) / s
-            // A real pinch approaches both the index tip and the distal joint behind it.
-            metric = dTip * 0.72 + dDip * 0.28
-            q = (q * 0.7 + conf(7) * 0.3)
-        }
-        // LiDAR 3D separation guard: if thumb & index sit at clearly different depths,
-        // a 2D crossing is NOT a physical pinch.
-        if let td = thumbDepth, let id = tipDepth, td.isFinite, id.isFinite {
-            let dz = abs(td - id)
-            if dz > 0.09 {
-                metric += min(0.60, (dz - 0.09) * 3.5)
-            }
-        }
+        guard s > 0.025 else { return nil }
+        let tTip = pos(Joint.thumbTip, minConf: 0.20)
+        let iTip = pos(Joint.indexTip, minConf: 0.20)
+        guard let t = tTip, let idx = iTip else { return nil }
+        let metric = len(t - idx) / s
         guard metric.isFinite else { return nil }
+        // Use average confidence (not min) so one momentarily self-occluded fingertip doesn't kill the pinch.
+        let q = (conf(Joint.thumbTip) + conf(Joint.indexTip)) * 0.5
         return (metric, q)
     }
 
-    /// Tolerant open-palm detector: requires at least 3 of 4 fingers straight (missing/bent pinky won't break it)
-    /// and thumb clearly separated from the index finger.
+    /// Tolerant open-palm detector: uses 3D bone lengths when available, or 2D Vision joints otherwise.
     var isOpenPalm: Bool {
+        if let w = world(Joint.wrist), let s3 = palmScale3D {
+            if let pm = pinchMetric, pm.value < 0.56 { return false }
+            if let tTip = world(Joint.thumbTip), let mBase = world(Joint.middleBase),
+               len(tTip - mBase) < s3 * 0.52 { return false }
+            var extended = 0
+            for base in [5, 9, 13, 17] {
+                guard let knuckle = world(base), let mid = world(base + 1), let tip = world(base + 3) else { continue }
+                if len(tip - w) > len(mid - w) * 1.14 && len(tip - knuckle) > s3 * 0.48 { extended += 1 }
+            }
+            return extended >= 3
+        }
         guard let w = pos(Joint.wrist, minConf: 0.28) else { return false }
         let s = palmScale
         guard s > 0.025 else { return false }
@@ -196,8 +257,9 @@ struct AdaptiveFilter {
     }
 }
 
-/// Auto-calibrating pinch state machine with continuous progress (0...1), hysteresis,
-/// confidence weighting, and stale-sample expiry.
+/// Auto-calibrating pinch state machine with continuous progress (0...1), asymmetric smoothing,
+/// Schmitt-trigger hysteresis, occlusion-freeze (never drops a closing/active pinch on a brief tip dip),
+/// and a plain-English diagnostic reason for Hand Setup / Report.
 struct PinchMachine {
     enum Event: Equatable { case none, began, ended, lost }
     var closeThreshold: Float
@@ -206,90 +268,127 @@ struct PinchMachine {
     private(set) var progress: Float = 0     // 0 = open, 0.25..0.99 = closing, 1 = pinched
     private(set) var smoothed: Float = 1.0
     private(set) var state: GestureState = .absent
+    private(set) var lastRaw: Float?
+    private(set) var lastConf: Float = 0
+    private(set) var debugReason = "No hand"
     private var hits = 0
+    private var rawCloseHits = 0
     private var lastValid = -10.0
     private var lastSeen = -10.0
-    // Adaptive calibration bounds learned lightly from confident samples.
-    private(set) var openBaseline: Float = 0.85
+    // Adaptive calibration bounds learned lightly from confident open hands.
+    private(set) var openBaseline: Float = 0.90
 
-    init(close: Float = 0.28, releaseGap: Float = 0.15) {
+    init(close: Float = 0.38, releaseGap: Float = 0.14) {
         self.closeThreshold = close
         self.releaseGap = releaseGap
     }
 
-    var openThreshold: Float { max(closeThreshold + releaseGap, openBaseline * 0.52) }
-    /// Closing zone starts slightly above the trigger point to lock aim before thumb-index pull happens.
-    var lockZone: Float { closeThreshold + 0.14 }
+    var openThreshold: Float { max(closeThreshold + releaseGap, openBaseline * 0.54) }
+    /// Closing zone starts above the trigger point to lock aim before thumb-index pull happens.
+    var lockZone: Float { closeThreshold + 0.16 }
     var isLockingAim: Bool { closed || (progress >= 0.30 && smoothed <= lockZone) }
 
     mutating func step(_ metric: (value: Float, quality: Float)?, at t: Double) -> Event {
         guard let m = metric, m.value.isFinite else {
-            hits = 0
+            lastRaw = nil
+            lastConf = 0
+            // Occlusion-freeze: if already pinching or actively closing, hold state briefly instead of dropping.
+            if closed || state == .closing {
+                debugReason = "Tip occluded (holding)"
+            } else {
+                hits = 0
+                rawCloseHits = 0
+                debugReason = "Tip missing"
+            }
             return expire(at: t)
         }
-        // Ignore very weak landmark guesses so jitter never starts or drops a pinch.
-        guard m.quality >= 0.35 else {
-            hits = 0
+        lastRaw = m.value
+        lastConf = m.quality
+
+        // Require stricter confidence only for a brand-new idle reading; freeze on brief dips at contact.
+        let minQ: Float = (closed || state == .closing) ? 0.20 : 0.30
+        guard m.quality >= minQ else {
+            if closed || state == .closing {
+                debugReason = String(format: "Low conf %.2f (holding)", m.quality)
+            } else {
+                hits = 0
+                rawCloseHits = 0
+                debugReason = String(format: "Low conf %.2f", m.quality)
+            }
             return expire(at: t)
         }
-        if t - lastValid > 0.18 {
+
+        if t - lastValid > 0.20 {
             hits = 0
+            rawCloseHits = 0
             smoothed = m.value
         } else {
-            let w: Float = 0.32 + 0.42 * min(1, m.quality)
+            // Asymmetric smoothing: snappy when closing (catches quick 150ms taps), steadier when opening.
+            let w: Float = m.value < smoothed ? 0.84 : 0.52
             smoothed = smoothed + (m.value - smoothed) * w
         }
         lastValid = t
         lastSeen = t
 
         // Gently adapt open baseline upward when hand is wide open and confident.
-        if !closed && m.quality > 0.6 && m.value > 0.55 && m.value < 1.35 {
-            openBaseline = openBaseline + (min(1.15, m.value) - openBaseline) * 0.04
+        if !closed && m.quality > 0.55 && m.value > 0.62 && m.value < 1.40 {
+            openBaseline = openBaseline + (min(1.20, m.value) - openBaseline) * 0.04
         }
 
-        let startSpan = max(0.18, openBaseline - closeThreshold)
+        let startSpan = max(0.20, openBaseline - closeThreshold)
         progress = closed ? 1 : max(0, min(1, (openBaseline - smoothed) / startSpan))
 
         if closed {
+            rawCloseHits = 0
             if smoothed > openThreshold {
                 hits += 1
-                if hits >= 2 {
+                // Clean wide opening releases on 1 frame; gentle opening confirms on 2 frames.
+                if hits >= 2 || smoothed > openThreshold + 0.14 {
                     closed = false; hits = 0; state = .hover; progress = 0
+                    debugReason = "Released"
                     return .ended
                 }
             } else {
                 hits = 0
             }
             state = .pinched
+            debugReason = String(format: "PINCHED (%.2f)", smoothed)
             return .none
         } else {
-            if smoothed < closeThreshold {
+            rawCloseHits = m.value <= closeThreshold ? rawCloseHits + 1 : 0
+            if smoothed <= closeThreshold || rawCloseHits >= 2 {
                 hits += 1
-                // Require 2 consistent samples so one bad frame can never click.
-                if hits >= 2 {
-                    closed = true; hits = 0; state = .pinched; progress = 1
+                // Two consistent samples stop single-frame blips while catching fast 0.90 -> 0.34 taps on frame 2.
+                if hits >= 2 || rawCloseHits >= 2 {
+                    closed = true; hits = 0; rawCloseHits = 0; state = .pinched; progress = 1
+                    debugReason = String(format: "PINCHED (%.2f)", min(smoothed, m.value))
                     return .began
                 }
+                state = .closing
+                debugReason = String(format: "Closing (%.2f)", m.value)
+                return .none
             } else {
                 hits = 0
             }
             state = progress >= 0.30 ? .closing : .hover
+            debugReason = String(format: "Gap %.2f > %.2f", smoothed, closeThreshold)
             return .none
         }
     }
 
     mutating func expire(at t: Double) -> Event {
-        if t - lastValid > 0.18 { hits = 0 }
-        guard t - lastSeen > 0.32 else { return .none }
+        if t - lastValid > 0.22 { hits = 0; rawCloseHits = 0 }
+        // Hold briefly through real-world self-occlusion (0.42s), then safely drop without clicking.
+        guard t - lastSeen > 0.42 else { return .none }
         let wasClosed = closed
-        closed = false; hits = 0; progress = 0; state = .absent
+        closed = false; hits = 0; rawCloseHits = 0; progress = 0; state = .absent; debugReason = "No hand"
         return wasClosed ? .lost : .none
     }
 
     /// Instant two-step calibration helper used by the live Hand Setup screen.
     static func calibratedThreshold(openSample: Float, closedSample: Float) -> Float {
-        guard openSample.isFinite, closedSample.isFinite, openSample > closedSample + 0.10 else { return 0.28 }
-        return min(0.46, max(0.18, closedSample + (openSample - closedSample) * 0.34))
+        guard openSample.isFinite, closedSample.isFinite, openSample > closedSample + 0.08 else { return 0.38 }
+        return min(0.56, max(0.24, closedSample + (openSample - closedSample) * 0.38))
     }
 }
 
@@ -306,13 +405,15 @@ struct TrackedHand {
     private(set) var tipDepth: Float?
     private(set) var tipTime = -10.0
     private(set) var openPalm = false
+    private(set) var engine: HandEngineTag = .vision
+    private(set) var pinchMeters: Float?
     private(set) var pinch: PinchMachine
     private(set) var lockedAim: V3?
     private var rayFilter = AdaptiveFilter(minCutoff: 0.90, beta: 10.0)
     private var trail: [(Double, V3)] = []
     var pendingEvent: PinchMachine.Event = .none
 
-    init(close: Float = 0.28, releaseGap: Float = 0.15) {
+    init(close: Float = 0.38, releaseGap: Float = 0.14) {
         pinch = PinchMachine(close: close, releaseGap: releaseGap)
     }
     mutating func setThresholds(close: Float, releaseGap: Float) {
@@ -343,7 +444,7 @@ struct TrackedHand {
         if obs.side != .unknown { side = obs.side }
         var moved = V3(0, 0, 0), count: Float = 0
         for i in 0..<21 {
-            guard let p = obs.pos(i, minConf: 0.25) else { continue }
+            guard let p = obs.pos(i, minConf: 0.20) else { continue }
             let c = obs.conf(i)
             let d = unit(head.world(V3(p.x, p.y, -1)))
             if t - ok[i] < 0.22 { moved += (d - joints[i].value) * c; count += c }
@@ -354,7 +455,7 @@ struct TrackedHand {
         // Carry briefly occluded fingers smoothly along with the palm motion.
         if count > 0.01 {
             let delta = moved / count
-            for i in 0..<21 where obs.pos(i, minConf: 0.25) == nil && t - ok[i] < 0.32 {
+            for i in 0..<21 where obs.pos(i, minConf: 0.20) == nil && t - ok[i] < 0.32 {
                 joints[i].add(unit(joints[i].value + delta), at: t, confidence: 0.45)
             }
         }
@@ -363,6 +464,8 @@ struct TrackedHand {
         if s > 0.025 { palmScale += (s - palmScale) * 0.30 }
         if let d = obs.depth { depth = depth.map { $0 + (d - $0) * 0.32 } ?? d }
         if let td = obs.tipDepth { tipDepth = td; tipTime = t }
+        engine = obs.engine
+        pinchMeters = obs.pinchMeters
         openPalm = obs.isOpenPalm
 
         let wasLocking = pinch.isLockingAim
@@ -428,7 +531,7 @@ struct HandGestureEngine {
     var closeThreshold: Float
     var releaseGap: Float
 
-    init(closeThreshold: Float = 0.28, releaseGap: Float = 0.15) {
+    init(closeThreshold: Float = 0.38, releaseGap: Float = 0.14) {
         self.closeThreshold = closeThreshold
         self.releaseGap = releaseGap
         slots = [

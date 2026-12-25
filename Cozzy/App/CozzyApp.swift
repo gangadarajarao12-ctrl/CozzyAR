@@ -33,6 +33,7 @@ struct Home: View {
     @State private var signing = false
     @State private var handSetup = false
     @State private var aimMode:AimMode = HandConfig.aimMode()
+    @State private var trackerMode:TrackerMode = HandConfig.trackerMode()
     @State private var report = Report.shared.last
     private var version:String {
         let i = Bundle.main.infoDictionary
@@ -58,6 +59,14 @@ struct Home: View {
                 .frame(width:240)
                 .onChange(of:aimMode) { _,m in HandConfig.saveAimMode(m) }
                 .padding(.top,4)
+                Picker("Tracker",selection:$trackerMode) {
+                    ForEach(TrackerMode.allCases,id:\.self) { m in
+                        Text(m.label).tag(m)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width:240)
+                .onChange(of:trackerMode) { _,m in HandConfig.saveTrackerMode(m) }
                 Button { begin() } label: {
                     Text("Start").font(.title2.weight(.semibold)).frame(width:200,height:58)
                 }
@@ -84,7 +93,7 @@ struct Home: View {
         }
         .padding(24)
         .sheet(isPresented:$signing) { SignIn() }
-        .fullScreenCover(isPresented:$handSetup,onDismiss:{ aimMode = HandConfig.aimMode() }) { HandSetupView() }
+        .fullScreenCover(isPresented:$handSetup,onDismiss:{ aimMode = HandConfig.aimMode(); trackerMode = HandConfig.trackerMode() }) { HandSetupView() }
     }
     private func openHands() {
         Task { @MainActor in

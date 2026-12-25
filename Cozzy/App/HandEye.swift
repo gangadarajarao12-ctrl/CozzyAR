@@ -15,18 +15,27 @@ func calibration(_ camera:ARCamera) -> SIMD4<Float> {
     return SIMD4(k.columns.0.x/w,k.columns.1.y/h,k.columns.2.x/w,k.columns.2.y/h)
 }
 
-/// Shared Vision hand detector used by BOTH the live headset and the Hand Setup calibration screen.
-/// Runs on one serial queue and drops stale pictures so detection can never stall rendering.
+/// Hybrid dual-engine hand detector combining Google MediaPipe 3D metric landmarks
+/// with Apple Vision fallback and rear LiDAR palm-depth anchoring.
+/// Shared by BOTH the live headset and the Hand Setup calibration screen.
 final class HandEye: @unchecked Sendable {
-    struct Result { let hands:[HandObservation], head:Pose, time:Double }
+    struct Result { let hands:[HandObservation], head:Pose, time:Double, engine:String }
     private struct Picture: @unchecked Sendable { let image:CVPixelBuffer, depth:CVPixelBuffer?, depthConf:CVPixelBuffer? }
     private let queue = DispatchQueue(label:"cozzy.hands",qos:.userInitiated)
     private let lock = NSLock()
     private let request = VNDetectHumanHandPoseRequest()
+    private let mediaPipe = MediaPipeHands()
     private var busy = false, last = 0.0, lastFound = 0.0, run = 0
     private var ready:Result?
     private var failed = false
     private var isHot = false
+    private var mode:TrackerMode = .fusion
+    private(set) var lastEngine = "idle"
+    var trackerMode:TrackerMode {
+        get { lock.lock(); defer { lock.unlock() }; return mode }
+        set { lock.lock(); mode = newValue; lock.unlock() }
+    }
+    var mediaPipeStatus:String { mediaPipe.backendName }
     var hot:Bool {
         get { lock.lock(); defer { lock.unlock() }; return isHot }
         set { lock.lock(); isHot = newValue; lock.unlock() }
@@ -42,6 +51,29 @@ final class HandEye: @unchecked Sendable {
     /// Newest unread result.
     func take() -> Result? { lock.lock(); defer { lock.unlock() }; let r = ready; ready = nil; return r }
 
+    /// Synchronous dual-engine detection used by HandSetup preview camera (already off main thread).
+    func detectBuffer(_ buf:CVPixelBuffer,calibration k:SIMD4<Float>,at t:Double) -> (hands:[HandObservation],engine:String) {
+        let activeMode = trackerMode
+        var used = "VIS"
+        if activeMode != .appleVision,
+           let mpHands = mediaPipe.detect(pixelBuffer:buf,calibration:k,depth:nil,depthConf:nil,at:t) {
+            if !mpHands.isEmpty || activeMode == .mediapipe3D {
+                used = "MP3D"
+                lock.lock(); lastEngine = used; lock.unlock()
+                return (mpHands,used)
+            }
+        }
+        do {
+            try VNImageRequestHandler(cvPixelBuffer:buf,orientation:.up,options:[:]).perform([request])
+            let vis = (request.results ?? []).compactMap { Self.read($0,k,nil) }
+            used = activeMode == .fusion ? "VIS(fb)" : "VIS"
+            lock.lock(); lastEngine = used; lock.unlock()
+            return (vis,used)
+        } catch {
+            return ([],"ERR")
+        }
+    }
+
     func offer(_ frame:ARFrame) {
         let t = frame.timestamp
         lock.lock()
@@ -50,33 +82,52 @@ final class HandEye: @unchecked Sendable {
         guard t-last >= every else { lock.unlock(); return }
         guard !busy else { lock.unlock(); Report.shared.skip(); return }
         busy = true; last = t
-        let id = run
+        let id = run, activeMode = mode
         lock.unlock()
         let picture = Picture(image:frame.capturedImage,depth:frame.sceneDepth?.depthMap,depthConf:frame.sceneDepth?.confidenceMap)
         let head = Pose(frame.camera.transform), k = calibration(frame.camera)
         queue.async { [self] in
             let began = CACurrentMediaTime()
-            var hands:[HandObservation] = [], problem:String?
+            var hands:[HandObservation] = [], problem:String?, used = "VIS"
             autoreleasepool {
-                do {
-                    try VNImageRequestHandler(cvPixelBuffer:picture.image,orientation:.up,options:[:]).perform([request])
-                    hands = (request.results ?? []).compactMap { Self.read($0,k,picture.depth,picture.depthConf) }
-                    round += 1
-                    if let code, round%8 == 0 {
+                var needVision = activeMode == .appleVision
+                if activeMode != .appleVision {
+                    if let mpHands = mediaPipe.detect(pixelBuffer:picture.image,calibration:k,depth:picture.depth,depthConf:picture.depthConf,at:t) {
+                        if !mpHands.isEmpty || activeMode == .mediapipe3D {
+                            hands = mpHands
+                            used = "MP3D"
+                        } else {
+                            needVision = true
+                        }
+                    } else {
+                        needVision = true
+                    }
+                }
+                if needVision {
+                    do {
+                        try VNImageRequestHandler(cvPixelBuffer:picture.image,orientation:.up,options:[:]).perform([request])
+                        hands = (request.results ?? []).compactMap { Self.read($0,k,picture.depth,picture.depthConf) }
+                        used = activeMode == .fusion ? "VIS(fb)" : "VIS"
+                    } catch { problem = error.localizedDescription }
+                }
+                round += 1
+                if let code, round%8 == 0 {
+                    do {
                         let look = VNDetectBarcodesRequest(); look.symbologies = [.qr]
                         try VNImageRequestHandler(cvPixelBuffer:picture.image,orientation:.up,options:[:]).perform([look])
                         if let text = look.results?.compactMap(\.payloadStringValue).first(where:{ $0.split(separator:"|").count == 3 }) {
                             DispatchQueue.main.async { code(text) }
                         }
-                    }
-                } catch { problem = error.localizedDescription }
+                    } catch { }
+                }
             }
             let now = CACurrentMediaTime()
             Report.shared.scan(found:hands.count,took:now-began,age:now-t)
             lock.lock()
             busy = false
+            lastEngine = used
             if id == run {
-                ready = Result(hands:hands,head:head,time:t)
+                ready = Result(hands:hands,head:head,time:t,engine:used)
                 if !hands.isEmpty { lastFound = t }
             }
             let tell = problem != nil && !failed
@@ -99,7 +150,7 @@ final class HandEye: @unchecked Sendable {
         var samples:[JointSample?] = []
         var validCount = 0
         for name in names {
-            guard let p = points[name], p.confidence >= 0.25 else {
+            guard let p = points[name], p.confidence >= 0.20 else {
                 spots.append(nil)
                 samples.append(nil)
                 continue
@@ -117,29 +168,32 @@ final class HandEye: @unchecked Sendable {
         case .right: side = .right
         default: side = .unknown
         }
-        var obs = HandObservation(samples:samples,side:side,depth:nil,tipDepth:nil)
+        var obs = HandObservation(samples:samples,side:side,depth:nil,tipDepth:nil,engine:.vision)
         guard obs.palmScale > 0.028 else { return nil }
-        if let depth {
-            CVPixelBufferLockBaseAddress(depth,.readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(depth,.readOnly) }
-            if let depthConf { CVPixelBufferLockBaseAddress(depthConf,.readOnly) }
-            defer { if let depthConf { CVPixelBufferUnlockBaseAddress(depthConf,.readOnly) } }
-            let palm = [0,5,9,13,17].compactMap { spots[$0] }.compactMap { metres(depth,depthConf,$0) }.sorted()
-            if !palm.isEmpty {
-                let d = palm[palm.count/2]
-                // Ignore distant background hands/false positives past arm's reach.
-                if d > 1.15 { return nil }
-                obs.depth = d
-            }
-            // Read slightly behind each tip so LiDAR lands on the finger, not past it.
-            if let tip = spots[Joint.indexTip], let near = spots[7] {
-                obs.tipDepth = metres(depth,depthConf,mix(tip,near,0.3))
-            }
-            if let thumb = spots[Joint.thumbTip], let ip = spots[3] {
-                obs.thumbDepth = metres(depth,depthConf,mix(thumb,ip,0.3))
-            }
-        }
+        guard attachDepth(to:&obs,spots:spots,depth:depth,depthConf:depthConf) else { return nil }
         return obs
+    }
+
+    /// Attaches confidence-filtered LiDAR palm depth (background rejection & occlusion mask)
+    /// and index-tip depth (direct touch). Never used to penalize fingertip-to-fingertip pinches.
+    static func attachDepth(to obs:inout HandObservation,spots:[V2?],depth:CVPixelBuffer?,depthConf:CVPixelBuffer? = nil) -> Bool {
+        guard let depth else { return true }
+        CVPixelBufferLockBaseAddress(depth,.readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(depth,.readOnly) }
+        if let depthConf { CVPixelBufferLockBaseAddress(depthConf,.readOnly) }
+        defer { if let depthConf { CVPixelBufferUnlockBaseAddress(depthConf,.readOnly) } }
+        let palm = [0,5,9,13,17].compactMap { spots[$0] }.compactMap { metres(depth,depthConf,$0) }.sorted()
+        if !palm.isEmpty {
+            let d = palm[palm.count/2]
+            // Ignore distant background hands/false positives past arm's reach.
+            if d > 1.15 { return false }
+            obs.depth = d
+        }
+        // Read slightly behind the index tip for direct touch (do not penalize pinches with LiDAR fingertip deltas).
+        if let tip = spots[Joint.indexTip], let near = spots[7] {
+            obs.tipDepth = metres(depth,depthConf,mix(tip,near,0.3))
+        }
+        return true
     }
 
     /// Confidence-filtered median LiDAR distance around one spot (ignores low-confidence spikes).

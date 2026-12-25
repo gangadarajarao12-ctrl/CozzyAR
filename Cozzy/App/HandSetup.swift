@@ -7,6 +7,14 @@ enum HandConfig {
     static let presetKey = "cozzy.hand.preset"
     static let closeKey = "cozzy.hand.closeThreshold"
     static let aimKey = "cozzy.hand.aimMode"
+    static let trackerKey = "cozzy.hand.trackerMode"
+    static func trackerMode() -> TrackerMode {
+        if let raw = UserDefaults.standard.string(forKey:trackerKey), let m = TrackerMode(rawValue:raw) { return m }
+        return .fusion
+    }
+    static func saveTrackerMode(_ m:TrackerMode) {
+        UserDefaults.standard.set(m.rawValue,forKey:trackerKey)
+    }
     static func aimMode() -> AimMode {
         if let raw = UserDefaults.standard.string(forKey:aimKey), let m = AimMode(rawValue:raw) { return m }
         return .gazePinch
@@ -20,7 +28,7 @@ enum HandConfig {
     }
     static func closeThreshold() -> Float {
         let saved = UserDefaults.standard.float(forKey:closeKey)
-        if (0.18...0.46).contains(saved) { return saved }
+        if (0.24...0.56).contains(saved) { return saved }
         return preset().defaultClose
     }
     static func savePreset(_ p:PinchPreset) {
@@ -28,7 +36,7 @@ enum HandConfig {
         UserDefaults.standard.set(p.defaultClose,forKey:closeKey)
     }
     static func saveCustomClose(_ v:Float) {
-        let clamped = min(0.46,max(0.18,v))
+        let clamped = min(0.56,max(0.24,v))
         UserDefaults.standard.set(clamped,forKey:closeKey)
     }
 }
@@ -70,18 +78,31 @@ struct HandSetupView: View {
                     Spacer()
                     Button("Done") { dismiss() }.fontWeight(.semibold)
                 }
-                Text("Test pinches here before putting on the headset. Uses the same tracker (LiDAR 3D depth guard activates inside AR headset mode).").font(.caption).foregroundStyle(.secondary)
+                Text("Test pinches here before putting on the headset. Uses the exact same dual tracker (MediaPipe 3D + Apple Vision fallback).").font(.caption).foregroundStyle(.secondary)
 
                 VStack(alignment:.leading,spacing:6) {
                     HStack {
                         Text("Pinch meter").font(.caption.weight(.semibold))
                         Spacer()
-                        Text("\(Int((model.progress*100).rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("\(model.engineLabel) · \(Int((model.progress*100).rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     ProgressView(value:Double(model.progress))
                         .tint(model.state == .pinched ? .mint : (model.state == .closing ? .cyan : .white))
-                    Text(String(format:"Trigger %.2f · Reading %@",model.closeThreshold,model.liveMetric.map { String(format:"%.2f",$0) } ?? "--"))
+                    Text(String(format:"Trigger %.2f · Reading %@%@",model.closeThreshold,model.liveMetric.map { String(format:"%.2f",$0) } ?? "--",model.liveMeters.map { String(format:" · %.1f cm",$0*100) } ?? ""))
                         .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+                    Text(model.reason)
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.mint)
+                }
+
+                VStack(alignment:.leading,spacing:6) {
+                    Text("Tracker").font(.caption.weight(.semibold))
+                    Picker("Tracker",selection:$model.trackerMode) {
+                        ForEach(TrackerMode.allCases,id:\.self) { m in
+                            Text(m.label).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of:model.trackerMode) { _,m in model.selectTracker(m) }
                 }
 
                 VStack(alignment:.leading,spacing:6) {
@@ -128,7 +149,7 @@ struct HandSetupView: View {
 }
 
 @MainActor private final class HandSetupModel: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate {
-    let session = AVCaptureSession()
+    let session:AVCaptureSession = AVCaptureSession()
     @Published var points:[CGPoint?] = Array(repeating:nil,count:21)
     @Published var confs:[Float] = Array(repeating:0,count:21)
     @Published var progress:Float = 0
@@ -136,16 +157,20 @@ struct HandSetupView: View {
     @Published var clicks = 0
     @Published var preset:PinchPreset = HandConfig.preset()
     @Published var aimMode:AimMode = HandConfig.aimMode()
+    @Published var trackerMode:TrackerMode = HandConfig.trackerMode()
     @Published var closeThreshold:Float = HandConfig.closeThreshold()
     @Published var liveMetric:Float?
+    @Published var liveMeters:Float?
+    @Published var engineLabel = "idle"
+    @Published var reason = "Show one hand"
     @Published var calStep = 0
     @Published var calNote:String?
 
     private nonisolated let queue = DispatchQueue(label:"cozzy.handsetup",qos:.userInitiated)
-    private nonisolated let request:VNDetectHumanHandPoseRequest = {
-        let r = VNDetectHumanHandPoseRequest()
-        r.maximumHandCount = 1
-        return r
+    private nonisolated let eye:HandEye = {
+        let e = HandEye()
+        e.trackerMode = HandConfig.trackerMode()
+        return e
     }()
     private var engine = HandGestureEngine(closeThreshold:HandConfig.closeThreshold(),releaseGap:HandConfig.preset().releaseGap)
     private var openSample:Float?
@@ -165,6 +190,12 @@ struct HandSetupView: View {
         case 1: return "Tap while holding PINCH"
         default: return "Auto-calibrate (2 taps)"
         }
+    }
+
+    func selectTracker(_ m:TrackerMode) {
+        HandConfig.saveTrackerMode(m)
+        eye.trackerMode = m
+        calNote = "Tracker set to \(m.label)."
     }
 
     func selectPreset(_ p:PinchPreset) {
@@ -195,41 +226,42 @@ struct HandSetupView: View {
     func start() {
         guard !running else { return }
         running = true
+        let s = session
         queue.async { [weak self] in
             guard let self else { return }
-            self.session.beginConfiguration()
-            self.session.sessionPreset = .hd1280x720
-            if self.session.inputs.isEmpty,
+            s.beginConfiguration()
+            s.sessionPreset = .hd1280x720
+            if s.inputs.isEmpty,
                let cam = AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:.back),
                let input = try? AVCaptureDeviceInput(device:cam),
-               self.session.canAddInput(input) {
-                self.session.addInput(input)
+               s.canAddInput(input) {
+                s.addInput(input)
             }
-            if self.session.outputs.isEmpty {
+            if s.outputs.isEmpty {
                 let out = AVCaptureVideoDataOutput()
+                out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
                 out.alwaysDiscardsLateVideoFrames = true
                 out.setSampleBufferDelegate(self,queue:self.queue)
-                if self.session.canAddOutput(out) { self.session.addOutput(out) }
+                if s.canAddOutput(out) { s.addOutput(out) }
             }
-            self.session.commitConfiguration()
-            self.session.startRunning()
+            s.commitConfiguration()
+            s.startRunning()
         }
     }
 
     func stop() {
         guard running else { return }
         running = false
-        queue.async { [weak self] in self?.session.stopRunning() }
+        let s = session
+        queue.async { s.stopRunning() }
     }
 
     nonisolated func captureOutput(_ output:AVCaptureOutput,didOutput sampleBuffer:CMSampleBuffer,from connection:AVCaptureConnection) {
         guard let buf = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let t = CACurrentMediaTime()
-        let handler = VNImageRequestHandler(cvPixelBuffer:buf,orientation:.up,options:[:])
-        do { try handler.perform([request]) } catch { return }
         // 16:9 isotropic approximation for .hd1280x720 preview coordinates.
         let k = SIMD4<Float>(0.72,1.28,0.5,0.5)
-        let obs = (request.results ?? []).compactMap { HandEye.read($0,k,nil) }
+        let (obs, usedEngine) = eye.detectBuffer(buf,calibration:k,at:t)
         var drawPts:[CGPoint?] = Array(repeating:nil,count:21)
         var drawConfs:[Float] = Array(repeating:0,count:21)
         if let first = obs.first {
@@ -243,6 +275,7 @@ struct HandSetupView: View {
             }
         }
         let metric = obs.first?.pinchMetric?.value
+        let meters = obs.first?.pinchMeters
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.engine.ingest(obs,head:Pose(),at:t)
@@ -258,12 +291,16 @@ struct HandSetupView: View {
             self.points = drawPts
             self.confs = drawConfs
             self.liveMetric = metric
+            self.liveMeters = meters
+            self.engineLabel = usedEngine
             if let active = self.engine.slots.first(where:{ $0.alive(t) }) {
                 self.progress = active.pinch.progress
                 self.state = active.gestureState
+                self.reason = active.pinch.debugReason
             } else {
                 self.progress = 0
                 self.state = .absent
+                self.reason = "No hand"
             }
         }
     }
