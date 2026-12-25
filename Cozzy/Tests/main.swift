@@ -261,17 +261,21 @@ func worldHand(thumb:V3,index:V3,extended:Bool = false) -> [V3?] {
     w[0] = V3(0,0,0)                      // wrist
     w[5] = V3(-0.032,0.085,0)             // index MCP
     w[6] = V3(-0.032,0.115,0)             // index PIP
+    w[7] = mix(w[6]!,index,0.5)           // index DIP
+    w[8] = index                          // index TIP
     w[9] = V3(0,0.090,0)                  // middle MCP
     w[10] = V3(0,0.125,0)                 // middle PIP
-    w[12] = V3(0,extended ? 0.165 : 0.120,0)
+    w[11] = extended ? V3(0,0.147,0) : V3(0,0.125,-0.025)
+    w[12] = extended ? V3(0,0.165,0) : V3(0,0.115,-0.042)
     w[13] = V3(0.028,0.082,0)             // ring MCP
     w[14] = V3(0.028,0.112,0)
-    w[16] = V3(0.028,extended ? 0.150 : 0.110,0)
+    w[15] = extended ? V3(0.028,0.132,0) : V3(0.028,0.112,-0.024)
+    w[16] = extended ? V3(0.028,0.150,0) : V3(0.028,0.102,-0.040)
     w[17] = V3(0.052,0.070,0)             // pinky MCP
     w[18] = V3(0.052,0.095,0)
-    w[20] = V3(0.052,extended ? 0.128 : 0.094,0)
+    w[19] = extended ? V3(0.052,0.113,0) : V3(0.052,0.095,-0.022)
+    w[20] = extended ? V3(0.052,0.128,0) : V3(0.052,0.086,-0.036)
     w[4] = thumb
-    w[8] = index
     return w
 }
 var mpPinch = hand(at:V2(0,0),gap:0.90)
@@ -288,6 +292,12 @@ var mpOpenPalm = hand(at:V2(0,0),gap:0.10)
 mpOpenPalm.engine = .mediapipe
 mpOpenPalm.worldPoints = worldHand(thumb:V3(-0.085,0.060,0),index:V3(-0.032,0.158,0),extended:true)
 check(mpOpenPalm.isOpenPalm,"MediaPipe 3D recognizes open palm from metric bone lengths")
+
+var mpScrollPose = hand(at:V2(0,0),gap:0.90)
+mpScrollPose.engine = .mediapipe
+mpScrollPose.worldPoints = worldHand(thumb:V3(-0.075,0.070,0),index:V3(-0.032,0.158,0),extended:false)
+mpScrollPose.worldPoints?[10] = V3(0,0.125,0); mpScrollPose.worldPoints?[11] = V3(0,0.147,0); mpScrollPose.worldPoints?[12] = V3(0,0.165,0)
+check(mpScrollPose.isTwoFingerScrollPose && !mpScrollPose.isOpenPalm,"MediaPipe 3D recognizes two-finger scroll pose from 3D curl angles")
 
 var mpTilt = hand(at:V2(0,0),gap:0.90)
 mpTilt.engine = .mediapipe
