@@ -25,10 +25,13 @@ icon = obj("icon", "PBXFileReference", 'lastKnownFileType = folder.assetcatalog;
 refs.append(icon)
 resources = [obj("itemicon", "PBXBuildFile", f"fileRef = {icon};")]
 if USE_MEDIAPIPE:
-    for fw in ("MediaPipeTasksCommon.framework", "MediaPipeTaskGraphs.framework", "MediaPipeTasksVision.framework"):
+    for fw in ("MediaPipeTasksCommon.framework", "MediaPipeTasksVision.framework"):
         ref = obj("fw_" + fw, "PBXFileReference", f'lastKnownFileType = wrapper.framework; name = {fw}; path = "build/vendor/frameworks/{fw}"; sourceTree = SOURCE_ROOT;')
         refs.append(ref)
         frameworks.append(obj("item_fw_" + fw, "PBXBuildFile", f"fileRef = {ref};"))
+    lib = obj("lib_mp_graphs", "PBXFileReference", 'lastKnownFileType = archive.ar; name = libMediaPipeTaskGraphs_library.a; path = "build/vendor/libs/libMediaPipeTaskGraphs_library.a"; sourceTree = SOURCE_ROOT;')
+    refs.append(lib)
+    frameworks.append(obj("item_lib_mp_graphs", "PBXBuildFile", f"fileRef = {lib};"))
     model = obj("mp_model", "PBXFileReference", 'lastKnownFileType = file; name = hand_landmarker.task; path = "build/vendor/hand_landmarker.task"; sourceTree = SOURCE_ROOT;')
     refs.append(model)
     resources.append(obj("item_mp_model", "PBXBuildFile", f"fileRef = {model};"))
@@ -47,6 +50,7 @@ for scope in ("project", "target"):
                   " TARGETED_DEVICE_FAMILY = 1; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; SUPPORTS_MACCATALYST = NO; CODE_SIGN_STYLE = Automatic;")
             if USE_MEDIAPIPE:
                 o += (' FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/build/vendor/frameworks");'
+                      ' LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/build/vendor/libs");'
                       ' OTHER_LDFLAGS = ("-all_load", "-lc++", "-lsqlite3", "-framework", "Accelerate", "-framework", "AVFoundation",'
                       ' "-framework", "CoreMedia", "-framework", "AudioToolbox", "-framework", "CoreGraphics",'
                       ' "-framework", "CoreImage", "-framework", "CoreVideo", "-framework", "QuartzCore");')

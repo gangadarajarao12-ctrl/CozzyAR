@@ -35,9 +35,9 @@ fetch_pinned \
     "build/vendor/hand_landmarker.task" \
     "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
 
-rm -rf build/vendor/unzipped build/vendor/frameworks/*
-mkdir -p build/vendor/unzipped build/vendor/frameworks
-for name in MediaPipeTasksCommon MediaPipeTaskGraphs MediaPipeTasksVision; do
+rm -rf build/vendor/unzipped build/vendor/frameworks/* build/vendor/libs/*
+mkdir -p build/vendor/unzipped build/vendor/frameworks build/vendor/libs
+for name in MediaPipeTasksCommon MediaPipeTasksVision; do
     unzip -q "build/vendor/${name}.zip" -d "build/vendor/unzipped"
     cp -R "build/vendor/unzipped/${name}.xcframework/ios-arm64/${name}.framework" "build/vendor/frameworks/"
     bin="build/vendor/frameworks/${name}.framework/${name}"
@@ -48,6 +48,9 @@ for name in MediaPipeTasksCommon MediaPipeTaskGraphs MediaPipeTasksVision; do
         exit 1
     fi
 done
+unzip -q "build/vendor/MediaPipeTaskGraphs.zip" -d "build/vendor/unzipped"
+cp "build/vendor/unzipped/MediaPipeTaskGraphs_library.xcframework/ios-arm64/MediaPipeTaskGraphs_library.a" "build/vendor/libs/libMediaPipeTaskGraphs_library.a"
+echo "Archive MediaPipeTaskGraphs: $(file build/vendor/libs/libMediaPipeTaskGraphs_library.a)"
 rm -rf build/vendor/unzipped
 
 python3 Tools/project.py "${1:-100}" --mediapipe
