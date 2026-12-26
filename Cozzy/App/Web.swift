@@ -398,6 +398,22 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         guard surfaces[winID] != nil, delta.isFinite else { return }
         run(winID,"__cozzy.seek(\(delta))")
     }
+    func vrStatus(_ winID:Int,completion:@escaping @MainActor ((is360:Bool,width:Int,height:Int,playing:Bool))->Void) {
+        guard let view = activeView(winID) else { completion((false,0,0,false)); return }
+        view.evaluateJavaScript("window.__cozzy&&window.__cozzy.vrStatus()") { val, _ in
+            guard let json = val as? String,
+                  let data = json.data(using:.utf8),
+                  let obj = try? JSONSerialization.jsonObject(with:data) as? [String:Any] else {
+                completion((false,0,0,false)); return
+            }
+            completion((
+                obj["is360"] as? Bool ?? false,
+                obj["width"] as? Int ?? 0,
+                obj["height"] as? Int ?? 0,
+                obj["playing"] as? Bool ?? false
+            ))
+        }
+    }
     func extractDirectMedia(_ winID:Int,completion:@escaping @MainActor ((url:URL,time:Double,paused:Bool)?)->Void) {
         guard let view = activeView(winID) else { completion(nil); return }
         view.evaluateJavaScript("window.__cozzy&&window.__cozzy.mediaSource()") { val, _ in
@@ -721,6 +737,28 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
           }
           return null;
         },
+        vrStatus() {
+          let gl = null;
+          if (document.querySelectorAll) {
+            const cands = [...document.querySelectorAll('.ytp-webgl-canvas')];
+            gl = cands.find(el => {
+              const r = el.getBoundingClientRect ? el.getBoundingClientRect() : {width:0,height:0};
+              return (r.width || 0) >= 100 && (r.height || 0) >= 100;
+            }) || null;
+          } else if (document.querySelector) {
+            gl = document.querySelector('.ytp-webgl-canvas');
+          }
+          const vids = document.querySelectorAll ? [...document.querySelectorAll('video')] : [];
+          if (!vids.length && document.querySelector) { const one = document.querySelector('video'); if (one) vids.push(one); }
+          const active = vids.find(v => !v.paused && !v.ended) || vids[0] || null;
+          const r = gl && gl.getBoundingClientRect ? gl.getBoundingClientRect() : (active ? {width:active.clientWidth||0,height:active.clientHeight||0} : {width:0,height:0});
+          return JSON.stringify({
+            is360: !!gl,
+            width: Math.round(r.width || 0),
+            height: Math.round(r.height || 0),
+            playing: !!(active && !active.paused)
+          });
+        },
         seek(dt) {
           const delta = Number(dt || 0);
           if (!isFinite(delta) || delta === 0) return;
@@ -761,7 +799,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
           if (!old) {
             const st = document.createElement('style');
             st.id = '__cozzy_fs_style';
-            st.textContent = '#masthead-container,#secondary,#below,ytd-comments,#related,ytd-watch-next-secondary-results-renderer{display:none!important}body,html{overflow:hidden!important;background:#000!important}#movie_player,.html5-video-player,.__cozzy_fs_target{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;z-index:2147483647!important;background:#000!important}#movie_player .ytp-webgl-canvas,.html5-video-player .ytp-webgl-canvas{width:100%!important;height:100%!important}.__cozzy_fs_target video,video.__cozzy_fs_target{width:100%!important;height:100%!important;object-fit:contain!important}';
+            st.textContent = '#masthead-container,#secondary,#below,ytd-comments,#related,ytd-watch-next-secondary-results-renderer{display:none!important}body,html{overflow:hidden!important;background:#000!important}#movie_player,.html5-video-player,.__cozzy_fs_target{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;z-index:2147483647!important;background:#000!important;touch-action:none!important;user-select:none!important;-webkit-user-select:none!important}#movie_player .ytp-webgl-canvas,.html5-video-player .ytp-webgl-canvas{width:100%!important;height:100%!important;touch-action:none!important}.__cozzy_fs_target video,video.__cozzy_fs_target{width:100%!important;height:100%!important;object-fit:contain!important}';
             (document.head || document.documentElement).appendChild(st);
           }
           frames({act:'fullscreen',on:true});

@@ -321,3 +321,59 @@ console.log('PASS direct VR media URL extraction rejects MSE blob URLs');
   assert.equal(mainVid.currentTime, 0, 'seek clamps cleanly at 0');
   console.log('PASS mediaSource selects main direct video and seek(dt) works cleanly');
 }
+
+// TDD Regression 5: vrStatus detects .ytp-webgl-canvas on YouTube 360 videos & fullscreen CSS sets touch-action:none.
+{
+  const glCanvas = {
+    tagName: 'CANVAS',
+    className: 'ytp-webgl-canvas',
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+  };
+  let styleNode = null;
+  const vrDoc = {
+    head: { appendChild(n) { styleNode = n; } },
+    documentElement: { appendChild(n) { styleNode = n; } },
+    body: {},
+    activeElement: null,
+    getElementById: id => id === '__cozzy_fs_style' ? styleNode : null,
+    createElement: tag => ({ tagName: tag.toUpperCase(), id: '', textContent: '', remove() { styleNode = null; } }),
+    elementFromPoint: () => null,
+    querySelector: sel => sel === '#movie_player' ? { tagName: 'DIV', id: 'movie_player' } : (sel === '.ytp-webgl-canvas' ? glCanvas : null),
+    querySelectorAll: sel => sel === '.ytp-webgl-canvas' ? [glCanvas] : (sel === 'video' ? [{ currentSrc: 'blob:https://www.youtube.com/xyz', paused: false, clientWidth: 1280, clientHeight: 720 }] : []),
+  };
+  const vrWin = { scrollBy() {} };
+  vm.runInNewContext(script, {
+    window: vrWin, document: vrDoc, location: { origin: 'https://www.youtube.com' },
+    URL, addEventListener() {}, setTimeout() {},
+    getComputedStyle: () => ({ overflowX: 'visible', overflowY: 'visible' }),
+  });
+  assert.equal(typeof vrWin.__cozzy.vrStatus, 'function', 'vrStatus API must exist to detect WebGL 360 videos like BBC Spacewalk');
+  const st = JSON.parse(vrWin.__cozzy.vrStatus());
+  assert.equal(st.is360, true, 'vrStatus reports is360=true when .ytp-webgl-canvas is present');
+  assert.equal(st.width, 1280);
+  assert.equal(st.height, 720);
+  assert.equal(st.playing, true);
+  vrWin.__cozzy.fullscreen(true);
+  assert.ok((styleNode?.textContent || '').includes('touch-action:none'), 'YouTube fullscreen CSS must disable touch-action so 360 drags are never stolen');
+  vrWin.__cozzy.fullscreen(false);
+  console.log('PASS vrStatus detects YouTube 360 WebGL canvas and fullscreen sets touch-action:none');
+}
+
+// TDD Regression 6: vrStatus reports is360=false on flat 2D videos (Netflix, normal YouTube, etc.).
+{
+  const flatDoc = {
+    body: {}, documentElement: {}, activeElement: null,
+    elementFromPoint: () => null,
+    querySelector: () => null,
+    querySelectorAll: sel => sel === 'video' ? [{ currentSrc: 'blob:https://www.netflix.com/abc', paused: false, clientWidth: 1280, clientHeight: 720 }] : [],
+  };
+  const flatWin = { scrollBy() {} };
+  vm.runInNewContext(script, {
+    window: flatWin, document: flatDoc, location: { origin: 'https://www.netflix.com' },
+    URL, addEventListener() {}, setTimeout() {},
+    getComputedStyle: () => ({ overflowX: 'visible', overflowY: 'visible' }),
+  });
+  const st = JSON.parse(flatWin.__cozzy.vrStatus());
+  assert.equal(st.is360, false, 'flat 2D video without .ytp-webgl-canvas must report is360=false');
+  console.log('PASS vrStatus reports is360=false on flat 2D videos');
+}

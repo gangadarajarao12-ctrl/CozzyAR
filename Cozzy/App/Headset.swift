@@ -273,7 +273,7 @@ import SwiftUI
             let yaw = min(0.18,max(-0.18,d.x))
             let pitch = min(0.18,max(-0.18,d.y))
             if abs(yaw) > 0.0008 || abs(pitch) > 0.0008 {
-                web.panDrag(w360.id,-yaw*230,pitch*230)
+                web.panDrag(w360.id,-yaw*380,pitch*380)
             }
         }
         prevHeadPose = head
@@ -623,10 +623,18 @@ import SwiftUI
                 self.desk.showDock(false,head:self.head)
                 self.say("360° VR Sphere · R1: 360°/3D/180° · △ Recenter · ○ Exit",3.2)
             } else {
-                self.desk.set360(id,on:true,head:self.head); self.pin(id)
-                self.web.setFullscreen(id,on:true)
-                self.desk.showDock(false,head:self.head)
-                self.say("360° Portal · Best true 360°/180° 3D: VR Video on Home or PC VR",3.5)
+                self.web.vrStatus(id) { [weak self] st in
+                    guard let self else { return }
+                    self.desk.set360(id,on:true,head:self.head); self.pin(id)
+                    self.web.setFullscreen(id,on:true)
+                    self.desk.showDock(false,head:self.head)
+                    Report.shared.note("web 360 portal: is360=\(st.is360) \(st.width)x\(st.height) playing=\(st.playing)")
+                    if st.is360 {
+                        self.say("YouTube 360° VR Active · Turn head left/right/up/down",3.5)
+                    } else {
+                        self.say("Flat 2D video · Open a 360° video (Desktop ON) or VR file",3.8)
+                    }
+                }
             }
         }
     }
@@ -641,8 +649,24 @@ import SwiftUI
             web.panReset(id); web.setFullscreen(id,on:false)
             return
         }
-        desk.cinema(id,head:head); pin(id)
-        web.setFullscreen(id,on:desk[id]?.cinema != nil)
+        if desk[id]?.cinema != nil {
+            desk.cinema(id,head:head); pin(id)
+            web.setFullscreen(id,on:false)
+            return
+        }
+        web.vrStatus(id) { [weak self] st in
+            guard let self else { return }
+            if st.is360 {
+                self.desk.set360(id,on:true,head:self.head); self.pin(id)
+                self.web.setFullscreen(id,on:true)
+                self.desk.showDock(false,head:self.head)
+                Report.shared.note("auto 360 fullscreen: \(st.width)x\(st.height) playing=\(st.playing)")
+                self.say("YouTube 360° VR Active · Turn head left/right/up/down",3.5)
+            } else {
+                self.desk.cinema(id,head:self.head); self.pin(id)
+                self.web.setFullscreen(id,on:self.desk[id]?.cinema != nil)
+            }
+        }
     }
 
     private func close(_ id:Int) {

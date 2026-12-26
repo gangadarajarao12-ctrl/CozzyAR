@@ -10,7 +10,7 @@ workflows:
       - name: Test and package Cozzy AR
         script: |
           set -euo pipefail
-          BUILD_NUM="$((150 + ${PROJECT_BUILD_NUMBER:-1}))"
+          BUILD_NUM="$((160 + ${PROJECT_BUILD_NUMBER:-1}))"
           echo "Building Cozzy AR build $BUILD_NUM"
           bash Cozzy/Tools/build.sh "$BUILD_NUM"
     artifacts:
@@ -28,7 +28,7 @@ workflows:
       - name: Test and package Cozzy AR
         script: |
           set -euo pipefail
-          BUILD_NUM="$((150 + ${PROJECT_BUILD_NUMBER:-1}))"
+          BUILD_NUM="$((160 + ${PROJECT_BUILD_NUMBER:-1}))"
           bash Cozzy/Tools/build.sh "$BUILD_NUM"
       - name: Simulator screenshots and v0.4 optics check
         script: |
