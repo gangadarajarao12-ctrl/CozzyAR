@@ -166,3 +166,158 @@ assert.equal(direct.time, 12.5);
 mockVideo = { currentSrc: 'blob:https://www.youtube.com/1234', currentTime: 5, paused: false };
 assert.equal(interactWin.__cozzy.mediaSource(), null, 'blob: MSE streams must not pretend to be direct AVPlayer URLs');
 console.log('PASS direct VR media URL extraction rejects MSE blob URLs');
+
+// TDD Regression 1: YouTube fullscreen(true) must NOT force bare <video> above .ytp-webgl-canvas or controls.
+{
+  const ytStyleDoc = {
+    head: { appendChild(n) { this.node = n; } },
+    documentElement: { appendChild(n) { this.node = n; } },
+    body: { classList: { add() {}, remove() {} } },
+    activeElement: null,
+    getElementById(id) { return id === '__cozzy_fs_style' ? (this.head.node || null) : null; },
+    createElement(tag) {
+      const node = { tagName: tag.toUpperCase(), id: '', textContent: '', remove: () => { this.head.node = null; } };
+      return node;
+    },
+    elementFromPoint: () => null,
+    querySelector: sel => sel === '#movie_player' ? { tagName: 'DIV', id: 'movie_player' } : null,
+    querySelectorAll: () => [],
+  };
+  const ytWin = { scrollBy() {} };
+  vm.runInNewContext(script, {
+    window: ytWin, document: ytStyleDoc, location: { origin: 'https://www.youtube.com' },
+    URL, addEventListener() {}, setTimeout() {},
+    getComputedStyle: () => ({ overflowX: 'visible', overflowY: 'visible' }),
+  });
+  ytWin.__cozzy.fullscreen(true);
+  const css = ytStyleDoc.head.node?.textContent || '';
+  assert.ok(css.includes('#movie_player'), 'YouTube fullscreen CSS must promote #movie_player');
+  assert.ok(!/(^|[,\s])video\s*\{[^}]*z-index\s*:\s*2147483647/i.test(css),
+    'YouTube fullscreen CSS must NOT slap bare <video> on top of .ytp-webgl-canvas and player controls');
+  ytWin.__cozzy.fullscreen(false);
+  assert.equal(ytStyleDoc.head.node, null, 'YouTube fullscreen(false) cleans up style node');
+  console.log('PASS YouTube fullscreen keeps WebGL 360 canvas and controls above <video>');
+}
+
+// TDD Regression 2: Non-YouTube fullscreen(true) promotes the player wrapper (preserving controls) & forwards to iframes.
+{
+  const classes = new Set();
+  const wrapper = {
+    tagName: 'DIV',
+    className: 'video-js',
+    classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) },
+    closest(sel) { return sel.includes('.video-js') ? wrapper : null; },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 450 }),
+    children: [{}, {}],
+  };
+  const videoEl = {
+    tagName: 'VIDEO',
+    paused: false,
+    clientWidth: 800,
+    clientHeight: 450,
+    parentElement: wrapper,
+    closest(sel) { return sel.includes('.video-js') ? wrapper : null; },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 450 }),
+    classList: { add() {}, remove() {} },
+  };
+  const frameMsgs = [];
+  const goodFrame = { tagName: 'IFRAME', src: 'https://embed.example/v', getBoundingClientRect: () => ({ left: 0, top: 0 }), contentWindow: { postMessage: m => frameMsgs.push(m) } };
+  const nullFrame = { tagName: 'IFRAME', src: 'about:blank', getBoundingClientRect: () => ({ left: 0, top: 0 }), contentWindow: null };
+  let styleNode = null;
+  const otherDoc = {
+    head: { appendChild(n) { styleNode = n; } },
+    documentElement: { appendChild(n) { styleNode = n; } },
+    body: { classList: { add() {}, remove() {} } },
+    activeElement: null,
+    getElementById: id => id === '__cozzy_fs_style' ? styleNode : null,
+    createElement: tag => ({ tagName: tag.toUpperCase(), id: '', textContent: '', remove() { styleNode = null; } }),
+    elementFromPoint: () => null,
+    querySelector: () => null,
+    querySelectorAll: sel => sel === 'video' ? [videoEl] : (sel === 'iframe' ? [nullFrame, goodFrame] : (sel === '.__cozzy_fs_target' ? (classes.has('__cozzy_fs_target') ? [wrapper] : []) : [])),
+  };
+  const otherWin = { scrollBy() {} };
+  vm.runInNewContext(script, {
+    window: otherWin, document: otherDoc, location: { origin: 'https://stream.example' },
+    URL, addEventListener() {}, setTimeout() {},
+    getComputedStyle: () => ({ overflowX: 'visible', overflowY: 'visible' }),
+  });
+  otherWin.__cozzy.fullscreen(true);
+  assert.ok(classes.has('__cozzy_fs_target'), 'non-YouTube fullscreen promotes player wrapper with controls');
+  assert.ok(frameMsgs.some(m => m.act === 'fullscreen' && m.on === true), 'fullscreen(true) skips null contentWindow iframes and forwards to live iframes');
+  otherWin.__cozzy.fullscreen(false);
+  assert.ok(!classes.has('__cozzy_fs_target'), 'fullscreen(false) removes __cozzy_fs_target class cleanly');
+  assert.ok(frameMsgs.some(m => m.act === 'fullscreen' && m.on === false), 'fullscreen(false) forwards exit to live iframes');
+  console.log('PASS non-YouTube player fullscreen promotion and safe iframe forwarding');
+}
+
+// TDD Regression 3: panBox prioritizes .ytp-webgl-canvas over an earlier small <canvas> in DOM order.
+{
+  const eventsByEl = new Map();
+  const makeTarget = (name, rect) => ({
+    name,
+    getBoundingClientRect: () => rect,
+    dispatchEvent(ev) {
+      if (!eventsByEl.has(name)) eventsByEl.set(name, []);
+      eventsByEl.get(name).push(ev.type);
+      return true;
+    },
+  });
+  const tinyCanvas = makeTarget('tiny-canvas', { left: 0, top: 0, width: 32, height: 32 });
+  const webglCanvas = makeTarget('ytp-webgl-canvas', { left: 0, top: 0, width: 1280, height: 720 });
+  const panDoc = {
+    body: makeTarget('body', { left: 0, top: 0, width: 1280, height: 720 }),
+    documentElement: {},
+    activeElement: null,
+    elementFromPoint: () => null,
+    querySelector(sel) {
+      if (sel.includes('.ytp-webgl-canvas') && sel.includes('canvas')) return tinyCanvas; // simulates DOM-order querySelector bug
+      if (sel === '.ytp-webgl-canvas') return webglCanvas;
+      if (sel === 'canvas') return tinyCanvas;
+      return null;
+    },
+    querySelectorAll: sel => sel === '.ytp-webgl-canvas' ? [webglCanvas] : (sel === 'canvas' ? [tinyCanvas, webglCanvas] : []),
+  };
+  const panWin = {
+    scrollBy() {},
+    PointerEvent: function(t, o) { this.type = t; Object.assign(this, o); },
+    MouseEvent: function(t, o) { this.type = t; Object.assign(this, o); },
+  };
+  vm.runInNewContext(script, {
+    window: panWin, document: panDoc, location: { origin: 'https://www.youtube.com' },
+    URL, addEventListener() {}, setTimeout() {},
+    PointerEvent: panWin.PointerEvent, MouseEvent: panWin.MouseEvent,
+    getComputedStyle: () => ({ overflowX: 'visible', overflowY: 'visible' }),
+  });
+  panWin.__cozzy.panDrag(-80, 20);
+  panWin.__cozzy.panReset();
+  assert.ok((eventsByEl.get('ytp-webgl-canvas') || []).length >= 2, 'panDrag must target .ytp-webgl-canvas instead of an earlier tiny canvas');
+  assert.equal((eventsByEl.get('tiny-canvas') || []).length, 0, 'tiny unrelated canvas must not receive panDrag events');
+  console.log('PASS panDrag prioritizes .ytp-webgl-canvas over unrelated earlier canvases');
+}
+
+// TDD Regression 4: mediaSource selects largest playing direct video instead of first tiny/blob preview, and seek(dt) works.
+{
+  const preview = { currentSrc: 'blob:https://site.example/preview', currentTime: 0, paused: true, clientWidth: 160, clientHeight: 90, duration: 10 };
+  const mainVid = { currentSrc: 'https://cdn.example/full_360.mp4', currentTime: 30, paused: false, clientWidth: 1280, clientHeight: 720, duration: 600 };
+  const msDoc = {
+    body: {}, documentElement: {}, activeElement: null,
+    elementFromPoint: () => null,
+    querySelector: sel => sel === 'video' ? preview : null,
+    querySelectorAll: sel => sel === 'video' ? [preview, mainVid] : [],
+  };
+  const msWin = { scrollBy() {} };
+  vm.runInNewContext(script, {
+    window: msWin, document: msDoc, location: { origin: 'https://site.example' },
+    URL, addEventListener() {}, setTimeout() {},
+    getComputedStyle: () => ({ overflowX: 'visible', overflowY: 'visible' }),
+  });
+  const picked = JSON.parse(msWin.__cozzy.mediaSource() || 'null');
+  assert.equal(picked?.src, 'https://cdn.example/full_360.mp4', 'mediaSource must pick largest playing direct video over earlier blob preview');
+  assert.equal(picked?.time, 30);
+  assert.equal(typeof msWin.__cozzy.seek, 'function', 'seek API must exist for D-pad seeking in web 360 portal');
+  msWin.__cozzy.seek(10);
+  assert.equal(mainVid.currentTime, 40, 'seek(+10) advances main video currentTime by 10s');
+  msWin.__cozzy.seek(-99);
+  assert.equal(mainVid.currentTime, 0, 'seek clamps cleanly at 0');
+  console.log('PASS mediaSource selects main direct video and seek(dt) works cleanly');
+}

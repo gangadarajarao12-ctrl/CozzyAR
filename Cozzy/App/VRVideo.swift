@@ -8,8 +8,10 @@ import UniformTypeIdentifiers
     private var player:AVPlayer?
     private var output:AVPlayerItemVideoOutput?
     private var endObserver:Any?
+    private var failObserver:Any?
     private var scopedURL:URL?
     private var lastFrame:CVPixelBuffer?
+    private(set) var errorMessage:String?
 
     var hasVideo:Bool { player != nil }
     var isPlaying:Bool { (player?.rate ?? 0) > 0.01 }
@@ -25,6 +27,7 @@ import UniformTypeIdentifiers
             kCVPixelBufferMetalCompatibilityKey as String: true
         ]
         let out = AVPlayerItemVideoOutput(pixelBufferAttributes:attrs)
+        out.suppressesPlayerRendering = false
         let item = AVPlayerItem(url:url)
         item.add(out)
         let p = AVPlayer(playerItem:item)
@@ -34,6 +37,10 @@ import UniformTypeIdentifiers
                 self?.player?.seek(to:.zero)
                 self?.player?.play()
             }
+        }
+        failObserver = NotificationCenter.default.addObserver(forName:.AVPlayerItemFailedToPlayToEndTime,object:item,queue:.main) { [weak self] note in
+            let desc = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError)?.localizedDescription ?? "Playback failed"
+            Task { @MainActor in self?.errorMessage = desc }
         }
         if seconds > 0.25 {
             p.seek(to:CMTime(seconds:seconds,preferredTimescale:600))
@@ -45,8 +52,13 @@ import UniformTypeIdentifiers
 
     func copyFrame() -> CVPixelBuffer? {
         guard let player, let output, let item = player.currentItem else { return nil }
-        let t = item.currentTime()
-        if output.hasNewPixelBuffer(forItemTime:t),
+        if item.status == .failed {
+            errorMessage = item.error?.localizedDescription ?? "Video could not be loaded"
+            return nil
+        }
+        let hostTime = output.itemTime(forHostTime:CACurrentMediaTime())
+        let t = (isPlaying && hostTime.isValid && hostTime.isNumeric) ? hostTime : item.currentTime()
+        if t.isValid, output.hasNewPixelBuffer(forItemTime:t),
            let buf = output.copyPixelBuffer(forItemTime:t,itemTimeForDisplay:nil) {
             lastFrame = buf
         }
@@ -67,10 +79,12 @@ import UniformTypeIdentifiers
 
     func stop() {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver); self.failObserver = nil }
         player?.pause()
         player = nil
         output = nil
         lastFrame = nil
+        errorMessage = nil
         if let scopedURL { scopedURL.stopAccessingSecurityScopedResource(); self.scopedURL = nil }
     }
 }

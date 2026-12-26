@@ -151,8 +151,8 @@ private final class KeptTextures: @unchecked Sendable {
         e.setFragmentTexture(small[0],index:2)
         for i in 0..<12 {
             e.setFragmentTexture((i < sheets.count ? sheets[i].label : nil) ?? empty,index:3+i)
-            let fallbackMedia = (i == 11 ? vrTexture : nil) ?? empty
-            e.setFragmentTexture((i < sheets.count ? sheets[i].media : nil) ?? fallbackMedia,index:15+i)
+            let mediaTex:MTLTexture? = (i == 11 && vrTexture != nil) ? vrTexture : (i < sheets.count ? sheets[i].media : nil)
+            e.setFragmentTexture(mediaTex ?? empty,index:15+i)
         }
         e.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         e.endEncoding()

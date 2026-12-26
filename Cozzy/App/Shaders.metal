@@ -103,7 +103,7 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
     } else if (u.flags.z > 0.5) {
         int vrMode = int(u.flags.z+0.5);
         if (vrMode == 1) {
-            float2 eyeUV = clamp(uv*0.5+0.5,0.0,1.0);
+            float2 eyeUV = clamp(float2(uv.x,-uv.y)*0.5+0.5,0.0,1.0);
             float2 sbsUV = float2((eye < 0.0 ? 0.0 : 0.5)+eyeUV.x*0.5,eyeUV.y);
             float edge = 1.0-smoothstep(0.95,1.06,max(abs(uv.x),abs(uv.y)));
             color = media[11].sample(s,sbsUV).rgb*edge;

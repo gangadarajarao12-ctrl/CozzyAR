@@ -34,7 +34,7 @@ import SwiftUI
     private let pc = PCLink()
     private var pcStatus = "", pcFrame:CVPixelBuffer?, pcOn = false, pcTries = 0.0, pcAutoPadApplied = false
     private let vrPlayer = VRVideoPlayer()
-    private var vrDim:VRDimension = .off, vrOrigin = Pose(), vrSourceWebID:Int? = nil, initialVRURL:URL? = nil
+    private var vrDim:VRDimension = .off, vrOrigin = Pose(), vrNeedsOrigin = false, vrSourceWebID:Int? = nil, initialVRURL:URL? = nil, lastVRError = ""
     private var prevHeadPose:Pose?
     private var pcOrigin = V3(0,0,0), pcHolding = false, pcHoldAt = V2(0.5,0.5), pcHoldSent = 0.0
     // Controller & ambient state.
@@ -122,7 +122,7 @@ import SwiftUI
         prefs = CozzyPrefs.load()
         if pcOn { pc.sendGamepadReset(); pc.setRelayPaused(false) }
         vrPlayer.stop()
-        vrDim = .off; vrSourceWebID = nil
+        vrDim = .off; vrNeedsOrigin = false; vrSourceWebID = nil; lastVRError = ""
         web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil; pcAutoPadApplied = false; prevHeadPose = nil; qr.code = nil
         desk = Desk(dock:Faces.dock); desk.dimGoal = initialVRURL == nil ? prefs.defaultMood : 0
         padEngine = PadEngine(); applyPrefs()
@@ -131,6 +131,7 @@ import SwiftUI
         qr.reset()
         if let vrURL = initialVRURL {
             vrOrigin = horizontalPose(head)
+            vrNeedsOrigin = true
             vrPlayer.open(url:vrURL,securityScoped:true,play:true)
             vrDim = .sphere360
             desk.showDock(false,head:head)
@@ -211,7 +212,10 @@ import SwiftUI
             let time = frame.timestamp
             if time != lastPicture { lastPicture = time }
             cam = calibration(frame.camera)
-            if case .notAvailable = frame.camera.trackingState {} else { head = Pose(frame.camera.transform) }
+            if case .notAvailable = frame.camera.trackingState {} else {
+                head = Pose(frame.camera.transform)
+                if vrNeedsOrigin { vrOrigin = horizontalPose(head); vrNeedsOrigin = false }
+            }
             if case .normal = frame.camera.trackingState { steady = true; errorRetries = 0 }
             tracking = Self.name(frame.camera.trackingState)
             picture = .camera(frame.capturedImage)
@@ -282,8 +286,14 @@ import SwiftUI
                 vrTex = renderer.wrap(f); activeVRMode = .steamVR
             } else if pcOn && !pc.vr && vrDim != .off && vrDim != .steamVR, let f = pcFrame {
                 vrTex = renderer.wrap(f); activeVRMode = vrDim
-            } else if vrPlayer.hasVideo && vrDim != .off && vrDim != .steamVR, let pb = vrPlayer.copyFrame() {
-                vrTex = renderer.wrap(pb); activeVRMode = vrDim
+            } else if vrPlayer.hasVideo && vrDim != .off && vrDim != .steamVR {
+                if let pb = vrPlayer.copyFrame() {
+                    vrTex = renderer.wrap(pb); activeVRMode = vrDim
+                } else if let err = vrPlayer.errorMessage, err != lastVRError {
+                    lastVRError = err
+                    Report.shared.note("VR video error: \(err)")
+                    say("VR video failed: \(err)",4.0)
+                }
             }
         }
         let sheets = self.sheets(now,tracking:tracking,steady:steady,pad:padInput,immersiveVR:activeVRMode != .off,portal:hasPortal)
@@ -386,11 +396,18 @@ import SwiftUI
                 let next = vrDim.nextVideoMode
                 vrDim = next == .off ? .sphere360 : next
                 say("VR Mode: \(vrDim.label)",2.0)
+            } else if desk.apps.contains(where:{ $0.vr360 && $0.shown }) {
+                click()
+                say("Web 360° Portal · Use VR Video or PC VR for 3D SBS/TB",2.6)
             }
         case .vrSeek(let dt):
             if vrPlayer.hasVideo && vrDim != .off {
                 click()
                 vrPlayer.seek(by:dt)
+                say(dt > 0 ? "+10s" : "-10s",1.2)
+            } else if let w360 = desk.apps.first(where:{ $0.vr360 && $0.shown }) {
+                click()
+                web.seek(w360.id,by:dt)
                 say(dt > 0 ? "+10s" : "-10s",1.2)
             }
         case .back:

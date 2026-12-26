@@ -394,6 +394,10 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         guard surfaces[winID] != nil else { return }
         run(winID,"__cozzy.panReset()")
     }
+    func seek(_ winID:Int,by delta:Double) {
+        guard surfaces[winID] != nil, delta.isFinite else { return }
+        run(winID,"__cozzy.seek(\(delta))")
+    }
     func extractDirectMedia(_ winID:Int,completion:@escaping @MainActor ((url:URL,time:Double,paused:Bool)?)->Void) {
         guard let view = activeView(winID) else { completion(nil); return }
         view.evaluateJavaScript("window.__cozzy&&window.__cozzy.mediaSource()") { val, _ in
@@ -547,7 +551,14 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
       if (window.__cozzy) return;
       const find = (x,y) => { let e = document.elementFromPoint(x,y);
         while (e && e.shadowRoot) { const i = e.shadowRoot.elementFromPoint(x,y); if (!i || i === e) break; e = i; } return e; };
-      const into = (e,m,x,y) => { const r = e.getBoundingClientRect(); m.__cozzy = 1; m.x = x-r.left; m.y = y-r.top; e.contentWindow.postMessage(m,'*'); };
+      const into = (e,m,x,y) => {
+        if (!e || !e.contentWindow || typeof e.contentWindow.postMessage !== 'function') return;
+        try {
+          const r = e.getBoundingClientRect ? e.getBoundingClientRect() : {left:0,top:0};
+          m.__cozzy = 1; m.x = x-r.left; m.y = y-r.top;
+          e.contentWindow.postMessage(m,'*');
+        } catch (_) {}
+      };
       const edits = e => e && (e.isContentEditable || e.tagName === 'TEXTAREA' ||
         (e.tagName === 'INPUT' && !/^(button|submit|checkbox|radio|range|file|color|image|reset)$/.test(e.type)));
       const keys = () => { try { webkit.messageHandlers.cozzy.postMessage('keys'); } catch (_) {} };
@@ -561,7 +572,23 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
       };
       let dragTarget = null, panState = null;
       const panBox = () => {
-        const el = (document.querySelector && document.querySelector('.ytp-webgl-canvas, canvas, .html5-video-container, #movie_player, .html5-video-player, video')) || document.body;
+        const selectors = ['.ytp-webgl-canvas','.html5-video-player canvas','canvas','.html5-video-container','#movie_player','.html5-video-player','video'];
+        let picked = null, bestArea = 0;
+        for (const sel of selectors) {
+          let list = [];
+          if (document.querySelectorAll) list = [...document.querySelectorAll(sel)];
+          else if (document.querySelector) { const one = document.querySelector(sel); if (one) list = [one]; }
+          let localBest = null, localArea = 0;
+          for (const el of list) {
+            const r = el && el.getBoundingClientRect ? el.getBoundingClientRect() : {left:0,top:0,width:0,height:0};
+            const area = (r.width || 0) * (r.height || 0);
+            if ((r.width || 0) >= 100 && (r.height || 0) >= 100 && area > localArea) {
+              localBest = el; localArea = area;
+            }
+          }
+          if (localBest) { picked = localBest; bestArea = localArea; break; }
+        }
+        const el = picked || (document.querySelector && (document.querySelector('#movie_player') || document.querySelector('.html5-video-player'))) || document.body;
         const r = (el && el.getBoundingClientRect) ? el.getBoundingClientRect() : { left:0, top:0, width:1280, height:720 };
         return { el, r };
       };
@@ -660,21 +687,84 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
           el.dispatchEvent(new MouseEvent('mouseup',o));
         },
         mediaSource() {
-          const v = document.querySelector && document.querySelector('video');
-          if (!v) return null;
-          const sEl = v.querySelector && v.querySelector('source');
-          const src = String(v.currentSrc || v.src || (sEl && sEl.src) || '');
-          if (!src || src.startsWith('blob:') || !/^https?:|^file:/i.test(src)) return null;
-          return JSON.stringify({ src, time: Number(v.currentTime || 0), paused: !!v.paused });
+          const all = [];
+          if (document.querySelectorAll) {
+            for (const v of document.querySelectorAll('video')) all.push(v);
+          }
+          if (!all.length && document.querySelector) {
+            const single = document.querySelector('video');
+            if (single) all.push(single);
+          }
+          const score = v => {
+            const area = (v.clientWidth || 0) * (v.clientHeight || 0);
+            return (v.paused ? 0 : 1e12) + area;
+          };
+          all.sort((a,b) => score(b) - score(a));
+          for (const v of all) {
+            const sEl = v.querySelector && v.querySelector('source');
+            const src = String(v.currentSrc || v.src || (sEl && sEl.src) || '');
+            const lower = src.toLowerCase();
+            if (!src || lower.startsWith('blob:')) continue;
+            if (lower.startsWith('https://') || lower.startsWith('http://') || lower.startsWith('file:')) {
+              return JSON.stringify({ src, time: Number(v.currentTime || 0), paused: !!v.paused });
+            }
+          }
+          if (document.querySelectorAll) {
+            for (const f of document.querySelectorAll('iframe')) {
+              try {
+                if (f.src && new URL(f.src,location.origin).origin === location.origin && f.contentWindow && f.contentWindow.__cozzy && f.contentWindow.__cozzy.mediaSource) {
+                  const nested = f.contentWindow.__cozzy.mediaSource();
+                  if (nested) return nested;
+                }
+              } catch (_) {}
+            }
+          }
+          return null;
+        },
+        seek(dt) {
+          const delta = Number(dt || 0);
+          if (!isFinite(delta) || delta === 0) return;
+          const all = document.querySelectorAll ? [...document.querySelectorAll('video')] : [];
+          if (!all.length && document.querySelector) { const one = document.querySelector('video'); if (one) all.push(one); }
+          const active = all.find(a => !a.paused && !a.ended) || all.sort((a,b) => (b.clientWidth||0)*(b.clientHeight||0) - (a.clientWidth||0)*(a.clientHeight||0))[0];
+          if (active) {
+            const cur = Number(active.currentTime || 0);
+            const dur = Number(active.duration || 0);
+            const next = Math.max(0, (isFinite(cur) ? cur : 0) + delta);
+            active.currentTime = (isFinite(dur) && dur > 0) ? Math.min(dur, next) : next;
+            return;
+          }
+          frames({act:'seek',dt:delta});
         },
         fullscreen(on) {
           const old = document.getElementById('__cozzy_fs_style');
-          if (!on) { if (old) old.remove(); return; }
-          if (old) return;
-          const st = document.createElement('style');
-          st.id = '__cozzy_fs_style';
-          st.textContent = '#masthead-container,#secondary,#below,ytd-comments,#related,ytd-watch-next-secondary-results-renderer{display:none!important}body,html{overflow:hidden!important;background:#000!important}#movie_player,.html5-video-player,video{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;z-index:2147483647!important;background:#000!important}';
-          (document.head || document.documentElement).appendChild(st);
+          if (!on) {
+            if (old) old.remove();
+            if (document.querySelectorAll) {
+              for (const node of document.querySelectorAll('.__cozzy_fs_target')) {
+                if (node.classList && node.classList.remove) node.classList.remove('__cozzy_fs_target');
+              }
+            }
+            frames({act:'fullscreen',on:false});
+            return;
+          }
+          const hasYT = !!(document.querySelector && (document.querySelector('#movie_player') || document.querySelector('.html5-video-player')));
+          if (!hasYT && document.querySelectorAll) {
+            const vids = [...document.querySelectorAll('video')].sort((a,b) => (b.clientWidth||0)*(b.clientHeight||0) - (a.clientWidth||0)*(a.clientHeight||0));
+            const main = vids[0];
+            if (main) {
+              const wrap = (main.closest && main.closest('.vp-player-layout,.video-js,.plyr,.jwplayer,[data-player],.player,.html5-video-player'))
+                || (main.parentElement && main.parentElement !== document.body && main.parentElement !== document.documentElement && main.parentElement.children && main.parentElement.children.length > 1 ? main.parentElement : main);
+              if (wrap && wrap.classList && wrap.classList.add) wrap.classList.add('__cozzy_fs_target');
+            }
+          }
+          if (!old) {
+            const st = document.createElement('style');
+            st.id = '__cozzy_fs_style';
+            st.textContent = '#masthead-container,#secondary,#below,ytd-comments,#related,ytd-watch-next-secondary-results-renderer{display:none!important}body,html{overflow:hidden!important;background:#000!important}#movie_player,.html5-video-player,.__cozzy_fs_target{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;z-index:2147483647!important;background:#000!important}#movie_player .ytp-webgl-canvas,.html5-video-player .ytp-webgl-canvas{width:100%!important;height:100%!important}.__cozzy_fs_target video,video.__cozzy_fs_target{width:100%!important;height:100%!important;object-fit:contain!important}';
+            (document.head || document.documentElement).appendChild(st);
+          }
+          frames({act:'fullscreen',on:true});
         },
         scroll(x,y,dx,dy) {
           let e = find(x,y);
@@ -722,7 +812,8 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         e.stopImmediatePropagation();
         if (m.act === 'tap') api.tap(m.x,m.y); if (m.act === 'scroll') api.scroll(m.x,m.y,m.dx,m.dy);
         if (m.act === 'dragDown') api.dragDown(m.x,m.y); if (m.act === 'dragMove') api.dragMove(m.x,m.y); if (m.act === 'dragUp') api.dragUp(m.x,m.y);
-        if (m.act === 'play') api.play(); if (m.act === 'mute') api.mute(m.m); if (m.act === 'fill') api.fill(m.t); },true);
+        if (m.act === 'play') api.play(); if (m.act === 'mute') api.mute(m.m); if (m.act === 'fill') api.fill(m.t);
+        if (m.act === 'fullscreen') api.fullscreen(m.on); if (m.act === 'seek') api.seek(m.dt); },true);
     })();
     """
 }
