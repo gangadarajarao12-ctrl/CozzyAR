@@ -581,6 +581,7 @@ import SwiftUI
         case .memory:
             if spot == "close" { close(id) } else if spot == "new" { memory = Memory(); memoryCount += 1 }
             else if let i = Int(spot.dropFirst(4)) { memory.flip(i,now) }
+        case .hud: break
         }
     }
 
