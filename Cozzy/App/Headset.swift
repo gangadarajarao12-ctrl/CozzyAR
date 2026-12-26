@@ -35,6 +35,7 @@ import SwiftUI
     private var pcStatus = "", pcFrame:CVPixelBuffer?, pcOn = false, pcTries = 0.0, pcAutoPadApplied = false
     private let vrPlayer = VRVideoPlayer()
     private var vrDim:VRDimension = .off, vrOrigin = Pose(), vrNeedsOrigin = false, vrSourceWebID:Int? = nil, initialVRURL:URL? = nil, lastVRError = ""
+    private var worldEngine = WorldEngine(), worldActive = false, startInWorld = false
     private var prevHeadPose:Pose?
     private var pcOrigin = V3(0,0,0), pcHolding = false, pcHoldAt = V2(0.5,0.5), pcHoldSent = 0.0
     // Controller & ambient state.
@@ -44,9 +45,10 @@ import SwiftUI
     private var clockText = "", clockAt = -100.0
     private let clockFmt:DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm a"; return f }()
 
-    init(mode:Mode,vrURL:URL? = nil) {
+    init(mode:Mode,vrURL:URL? = nil,startWorld:Bool = false) {
         self.mode = mode
         self.initialVRURL = vrURL
+        self.startInWorld = startWorld
         renderer = Renderer()
         super.init()
         applyPrefs()
@@ -124,13 +126,16 @@ import SwiftUI
         if pcOn { pc.sendGamepadReset(); pc.setRelayPaused(false) }
         vrPlayer.stop()
         vrDim = .off; vrNeedsOrigin = false; vrSourceWebID = nil; lastVRError = ""
+        worldActive = false; worldEngine = WorldEngine()
         web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil; pcAutoPadApplied = false; prevHeadPose = nil; qr.code = nil
         desk = Desk(dock:Faces.dock); desk.dimGoal = initialVRURL == nil ? prefs.defaultMood : 0
         padEngine = PadEngine(); applyPrefs()
         anchors = [:]; painted = [:]; pictures = [:]
         bubbles.stop(); typingInto = nil; prevGridPad = PadInput()
         qr.reset()
-        if let vrURL = initialVRURL {
+        if startInWorld {
+            enterOpenWorld()
+        } else if let vrURL = initialVRURL {
             vrOrigin = horizontalPose(head)
             vrNeedsOrigin = true
             vrPlayer.open(url:vrURL,securityScoped:true,play:true)
@@ -255,6 +260,53 @@ import SwiftUI
             Report.shared.note("controller active: \(padInput.connected ? padInput.name : "disconnected")")
         }
 
+        if worldActive {
+            let events = worldEngine.step(dt:1.0/60.0,input:padInput,head:head)
+            for ev in events {
+                switch ev {
+                case .collected(let c,let tot):
+                    pop()
+                    say("Crystal \(c)/\(tot) collected!",2.0)
+                case .completed:
+                    buzz(1.0)
+                    say("All 12 Crystals Found! Press △ for New World",4.5)
+                case .jumped:
+                    buzz(0.35)
+                case .pulsed:
+                    click()
+                case .timeChanged(let tod):
+                    click()
+                    say("Sky: \(tod.label)",1.8)
+                case .reset:
+                    click()
+                    say("Sky Islands Reset · 12 Crystals ready",2.2)
+                case .exit:
+                    click()
+                    worldActive = false
+                    if startInWorld {
+                        DispatchQueue.main.async { [weak self] in self?.onExit?() }
+                    } else {
+                        desk.summonDock(head:head); pin(Desk.dockID)
+                    }
+                    return
+                }
+            }
+            let wSheets = now < messageUntil ? [toastSheet()] : []
+            var wOrbs = worldEngine.nearestCrystalOrbs(limit:7).map { OrbData(at:SIMD4($0.pos,$0.radius),tint:SIMD4($0.color,1)) }
+            if worldEngine.pulse.active {
+                wOrbs.append(OrbData(at:SIMD4(worldEngine.pulse.pos,0.42),tint:SIMD4(0.45,1.0,0.95,1)))
+            }
+            var wu = scene(view,now)
+            let wb = worldEngine.viewBasis(head:head)
+            wu.vrX = SIMD4(wb.x,0)
+            wu.vrY = SIMD4(wb.y,0)
+            wu.vrZ = SIMD4(wb.z,0)
+            wu.worldPos = SIMD4(worldEngine.playerPos,Float(worldEngine.timeOfDay.rawValue))
+            if view.presentsWithTransaction != false { view.presentsWithTransaction = false }
+            web.placeAll([],in:view.bounds)
+            if !renderer.render(view,wu,wSheets,wOrbs,.none,together:false,vrTexture:nil,vrMode:5) { Report.shared.skip() }
+            return
+        }
         let hasImmersiveSphere = (vrDim != .off) && !desk.wins[0].shown && !desk.wins.contains { $0.shown && $0.kind == .keyboard }
         let hasPortal = !desk.wins[0].shown && vrDim == .off && desk.apps.contains { $0.vr360 && $0.shown }
         for action in padEngine.step(now,input:padInput,head:head,steady:steady,desk:&desk,bubblesPlaying:bubbles.playing,vrImmersive:hasImmersiveSphere || hasPortal) {
@@ -593,6 +645,7 @@ import SwiftUI
         case .bubbles:
             switch spot {
             case "bubbles": if bubbles.playing { bubbles.stop() } else { bubbles.start(now) }
+            case "world": enterOpenWorld()
             case "memory": single(.memory,Faces.memoryHalf,Faces.memory)
             default: bubbles.stop(); close(id)
             }
@@ -601,6 +654,16 @@ import SwiftUI
             else if let i = Int(spot.dropFirst(4)) { memory.flip(i,now) }
         case .hud: break
         }
+    }
+
+    private func enterOpenWorld() {
+        bubbles.stop()
+        vrPlayer.stop()
+        vrDim = .off
+        worldEngine = WorldEngine()
+        worldActive = true
+        desk.showDock(false,head:head)
+        say("Sky Islands 360° · L-Stick Move · ✕ Jump · R2 Glide · □ Pulse · R1 Sky",4.2)
     }
 
     private func toggleWebVR360(_ id:Int) {

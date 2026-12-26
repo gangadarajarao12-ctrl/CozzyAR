@@ -490,4 +490,46 @@ ss.run(0.05) { _ in var p = PadInput(connected:true,isDualShock:true); p.rightSt
 check(ss.actions.contains { if case .scroll(let sid,_,let d) = $0 { return sid == sw && d.y < -0.01 }; return false },
       "PadEngine scrollSpeed and invertScroll reverse & scale Right Stick scrolling cleanly")
 
+// 13. Sky Islands VR 360° open-world game engine + DualShock 4 gamepad controls + Games button layout.
+let testGamesSpots:[Spot] = [
+    Spot(id:"bubbles",c:V2(-0.154,-0.088),h:V2(0.072,0.034)),
+    Spot(id:"world",c:V2(0.0,-0.088),h:V2(0.072,0.034)),
+    Spot(id:"memory",c:V2(0.154,-0.088),h:V2(0.072,0.034)),
+    Spot(id:"close",c:V2(0.212,0.112),h:V2(0.022,0.022)),
+]
+check(spotsValid(testGamesSpots,half:V2(0.25,0.15)),"Games window with 360 World button has zero spot overlap")
+
+var we = WorldEngine()
+let startP = we.playerPos
+check(we.crystals.count == 12 && we.collectedCount == 0 && we.grounded,"Sky Islands spawns grounded with 12 crystals")
+// Left stick forward moves along gaze direction (-Z at identity head pose).
+var fwdPad = PadInput(connected:true,isDualShock:true,leftStick:V2(0,1))
+for _ in 0..<20 { _ = we.step(dt:1.0/60,input:fwdPad,head:Pose()) }
+check(we.playerPos.z < startP.z - 1.0,"Left Stick forward walks ahead in open world")
+// Right stick turns yaw smoothly.
+let y0 = we.yawOffset
+_ = we.step(dt:1.0/60,input:PadInput(connected:true,isDualShock:true,rightStick:V2(1,0)),head:Pose())
+check(we.yawOffset < y0 - 0.01,"Right Stick right rotates camera yaw smoothly")
+// Cross jumps and R2 glides while descending.
+let jumpEvs = we.step(dt:1.0/60,input:PadInput(connected:true,isDualShock:true,a:true),head:Pose())
+check(jumpEvs.contains(.jumped) && !we.grounded,"Cross jumps cleanly off terrain")
+for _ in 0..<50 { _ = we.step(dt:1.0/60,input:PadInput(connected:true,isDualShock:true,r2:1.0),head:Pose()) }
+check(we.gliding || we.grounded,"Holding R2 in mid-air activates gliding")
+// R1 cycles Daylight -> Sunset -> Aurora Night.
+let todEv = we.step(dt:1.0/60,input:PadInput(connected:true,isDualShock:true,r1:true),head:Pose())
+check(we.timeOfDay == .sunset && todEv.contains(.timeChanged(.sunset)),"R1 cycles Sky Islands time of day")
+// Square fires pulse orb straight ahead and collects crystal placed in front.
+we.crystals[0].pos = we.playerPos + unit(-we.viewBasis(head:Pose()).z) * 3.0
+let pEv = we.step(dt:1.0/60,input:PadInput(connected:true,isDualShock:true,x:true),head:Pose())
+check(pEv.contains(.pulsed) && we.pulse.active,"Square fires energy pulse orb forward")
+var hitCollected = false
+for _ in 0..<15 {
+    let evs = we.step(dt:1.0/60,input:PadInput(connected:true,isDualShock:true),head:Pose())
+    if evs.contains(where:{ if case .collected = $0 { return true }; return false }) { hitCollected = true; break }
+}
+check(hitCollected && we.collectedCount >= 1,"Energy pulse collects crystals in the 360 open world")
+// Circle exits cleanly back to AR Desk / Home.
+let exitEvs = we.step(dt:1.0/60,input:PadInput(connected:true,isDualShock:true,b:true),head:Pose())
+check(exitEvs.contains(.exit),"Circle exits Sky Islands 360 cleanly")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

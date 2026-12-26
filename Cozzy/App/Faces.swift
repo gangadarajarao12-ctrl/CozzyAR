@@ -59,8 +59,11 @@ import UIKit
     static let memory:[Spot] = (0..<12).map { Spot(id:"card\($0)",c:V2(-0.165+0.11*Float($0%4),0.085-0.100*Float($0/4)),h:V2(0.049,0.045)) } + [
         Spot(id:"new",c:V2(-0.205,0.166),h:V2(0.022,0.022)),Spot(id:"close",c:V2(0.205,0.166),h:V2(0.022,0.022))]
     static let gamesHalf = V2(0.25,0.15)
-    static let games:[Spot] = [Spot(id:"bubbles",c:V2(-0.112,-0.088),h:V2(0.102,0.034)),Spot(id:"memory",c:V2(0.112,-0.088),h:V2(0.102,0.034)),
-                               Spot(id:"close",c:V2(0.212,0.112),h:V2(0.022,0.022))]
+    static let games:[Spot] = [
+        Spot(id:"bubbles",c:V2(-0.154,-0.088),h:V2(0.072,0.034)),
+        Spot(id:"world",c:V2(0.0,-0.088),h:V2(0.072,0.034)),
+        Spot(id:"memory",c:V2(0.154,-0.088),h:V2(0.072,0.034)),
+        Spot(id:"close",c:V2(0.212,0.112),h:V2(0.022,0.022))]
 
     static let keyHalf = V2(0.295,0.172)
     static let keys:[Spot] = {
@@ -317,9 +320,12 @@ import UIKit
             b.text(mid,0.024,.medium,0.92,y:0.030)
             b.text(sub,0.021,.medium,0.72,y:-0.012)
             for s in games {
-                if s.id == "close" { b.button(s,"xmark") } else {
+                if s.id == "close" { b.button(s,"xmark") } else if s.id == "world" {
+                    b.pill(s,color:UIColor(red:0.14,green:0.56,blue:0.88,alpha:0.82))
+                    b.text("360° World",0.021,.bold,1,in:b.box(s))
+                } else {
                     b.pill(s,0.18)
-                    b.text(s.id == "bubbles" ? (playing ? "Stop" : "Bubble Pop") : "Memory",0.026,.semibold,1,in:b.box(s))
+                    b.text(s.id == "bubbles" ? (playing ? "Stop" : "Bubble Pop") : "Memory",0.022,.semibold,1,in:b.box(s))
                 }
             }
         }

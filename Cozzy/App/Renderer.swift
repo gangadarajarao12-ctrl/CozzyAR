@@ -13,6 +13,7 @@ struct Uniforms {
     var flags = SIMD4<Float>(), mood = SIMD4<Float>(0,1,0,0)
     var reticleDir = SIMD4<Float>(0,0,-1,1.25), reticleState = SIMD4<Float>(1,0,0,0)
     var vrX = SIMD4<Float>(1,0,0,0), vrY = SIMD4<Float>(0,1,0,0), vrZ = SIMD4<Float>(0,0,1,0)
+    var worldPos = SIMD4<Float>(0,4.5,0,0)
 }
 /// One window ready to draw.
 struct Sheet { var data:PanelData, label:MTLTexture?, media:MTLTexture? }
@@ -119,7 +120,7 @@ private final class KeptTextures: @unchecked Sendable {
             y = wrap(image,.r8Unorm,0,&keep); c = wrap(image,.rg8Unorm,1,&keep)
         }
         u.flags.y = y != nil && c != nil ? 1 : 0
-        u.flags.z = vrTexture != nil ? Float(max(1,vrMode)) : 0
+        u.flags.z = (vrTexture != nil || vrMode == 5) ? Float(max(1,vrMode)) : 0
         guard let drawable = view.currentDrawable, let pass = view.currentRenderPassDescriptor,
               let command = queue.makeCommandBuffer() else { return false }
 

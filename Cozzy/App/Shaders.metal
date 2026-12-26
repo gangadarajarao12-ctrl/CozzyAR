@@ -22,6 +22,7 @@ struct Uniforms {
     float4 reticleDir;         // xyz head-space aim unit vector, w depth in metres
     float4 reticleState;       // alpha, press (0..1), mode (0 air, 1 button, 2 content, 3 move), exitHold (0..1)
     float4 vrX, vrY, vrZ;      // VR dimension rotation columns relative to calibrated horizontal gaze
+    float4 worldPos;           // open-world player position (xyz) + timeOfDay (0 day, 1 sunset, 2 aurora night)
     Panel panel[12];           // far to near
     Orb orb[8];
 };
@@ -39,6 +40,156 @@ static float3 rgb(texture2d<float> yTex,texture2d<float> cTex,sampler s,float2 c
     float y = yTex.sample(s,c).r;
     float2 k = cTex.sample(s,c).rg-0.5;
     return saturate(float3(y+1.402*k.y,y-0.344136*k.x-0.714136*k.y,y+1.772*k.x));
+}
+
+// Sky Islands VR 360° open-world heightfield (matches WorldEngine.terrainHeight in World.swift).
+static float worldHeight(float2 p) {
+    float r2 = dot(p,p);
+    float base = 1.85*exp(-r2/2600.0);
+    float w1 = sin(p.x*0.075)*cos(p.y*0.075)*3.8;
+    float w2 = sin(p.x*0.032+1.1)*cos(p.y*0.038-0.7)*5.6;
+    float w3 = sin((p.x+p.y)*0.16)*0.85;
+    float w4 = cos((p.x*0.7-p.y*1.1)*0.24)*0.45;
+    return base+w1+w2+w3+w4;
+}
+static float3 worldNormal(float2 p) {
+    float e = 0.25;
+    float hL = worldHeight(p-float2(e,0.0)), hR = worldHeight(p+float2(e,0.0));
+    float hD = worldHeight(p-float2(0.0,e)), hU = worldHeight(p+float2(0.0,e));
+    return normalize(float3(hL-hR,2.0*e,hD-hU));
+}
+static float hash21(float2 p) {
+    p = fract(p*float2(123.34,456.21));
+    p += dot(p,p+45.32);
+    return fract(p.x*p.y);
+}
+static float3 skyColor(float3 rd,float tod,float t) {
+    float h = saturate(rd.y);
+    int mode = int(tod+0.5);
+    float3 sunDir = mode == 1 ? normalize(float3(0.55,0.16,-0.82)) : (mode == 2 ? normalize(float3(-0.45,0.36,-0.82)) : normalize(float3(0.45,0.52,-0.72)));
+    float3 zenith = mode == 1 ? float3(0.11,0.12,0.34) : (mode == 2 ? float3(0.015,0.024,0.075) : float3(0.12,0.42,0.88));
+    float3 horiz  = mode == 1 ? float3(1.00,0.48,0.22) : (mode == 2 ? float3(0.055,0.095,0.16) : float3(0.68,0.86,0.98));
+    float3 col = mix(horiz,zenith,pow(h,0.58));
+    float sAmt = max(dot(rd,sunDir),0.0);
+    if (mode == 2) {
+        float2 sp = rd.xz/max(0.15,rd.y+0.25)*32.0;
+        float star = step(0.9965,hash21(floor(sp)));
+        float tw = 0.65+0.35*sin(t*3.0+hash21(floor(sp)+7.0)*20.0);
+        col += star*tw*smoothstep(0.05,0.35,rd.y)*float3(0.92,0.96,1.0);
+        float rib = sin(rd.x*5.0+t*0.35+sin(rd.z*3.0-t*0.25))*0.5+0.5;
+        float band = smoothstep(0.08,0.32,rd.y)*(1.0-smoothstep(0.48,0.85,rd.y));
+        col += mix(float3(0.10,0.92,0.56),float3(0.48,0.25,0.95),rib)*pow(rib,3.0)*band*0.52;
+        col += float3(0.82,0.90,1.0)*smoothstep(0.9985,0.9996,sAmt)*0.9;
+    } else {
+        float3 sunTint = mode == 1 ? float3(1.0,0.68,0.32) : float3(1.0,0.95,0.80);
+        col += sunTint*(pow(sAmt,14.0)*0.45+smoothstep(0.9975,0.9994,sAmt)*1.6);
+        if (rd.y > 0.03) {
+            float2 cp = rd.xz/(rd.y+0.12)*1.1+float2(t*0.025,t*0.012);
+            float cl = sin(cp.x*2.1+sin(cp.y*1.7))*cos(cp.y*2.3-sin(cp.x*1.3));
+            float puff = smoothstep(0.18,0.68,cl)*smoothstep(0.03,0.22,rd.y);
+            float3 cloudCol = mode == 1 ? float3(1.0,0.72,0.54) : float3(0.98,0.99,1.0);
+            col = mix(col,cloudCol,puff*0.58);
+        }
+    }
+    return col;
+}
+static float3 openWorld(float3 ro,float3 rd,float tod,float t,constant Orb *orbs,int orbCount) {
+    int mode = int(tod+0.5);
+    float3 sunDir = mode == 1 ? normalize(float3(0.55,0.16,-0.82)) : (mode == 2 ? normalize(float3(-0.45,0.36,-0.82)) : normalize(float3(0.45,0.52,-0.72)));
+    float3 fogCol = mode == 1 ? float3(0.92,0.48,0.28) : (mode == 2 ? float3(0.055,0.095,0.16) : float3(0.68,0.86,0.98));
+    float3 col = skyColor(rd,tod,t);
+    float bestT = 180.0;
+    bool hitLand = false;
+    bool hitWater = false;
+
+    if (rd.y < -0.001 && ro.y > 0.0) {
+        float wt = -ro.y/rd.y;
+        if (wt > 0.1 && wt < bestT) { bestT = wt; hitWater = true; }
+    }
+    float d = 0.6;
+    float prevD = 0.6;
+    for (int i=0;i<44;i++) {
+        float3 p = ro+rd*d;
+        float h = p.y-worldHeight(p.xz);
+        if (h < 0.0) {
+            float lo = prevD, hi = d;
+            for (int k=0;k<4;k++) {
+                float mid = (lo+hi)*0.5;
+                float3 mp = ro+rd*mid;
+                if (mp.y-worldHeight(mp.xz) < 0.0) hi = mid; else lo = mid;
+            }
+            if (hi < bestT) { bestT = hi; hitLand = true; hitWater = false; }
+            break;
+        }
+        prevD = d;
+        d += max(0.55,h*0.42+d*0.035);
+        if (d > bestT) break;
+    }
+
+    if (hitLand) {
+        float3 p = ro+rd*bestT;
+        float3 n = worldNormal(p.xz);
+        float slope = 1.0-n.y;
+        float3 grass = mode == 2 ? float3(0.08,0.24,0.18) : float3(0.18,0.56,0.24);
+        float3 sand  = mode == 2 ? float3(0.24,0.22,0.20) : float3(0.86,0.77,0.56);
+        float3 rock  = mode == 2 ? float3(0.18,0.20,0.26) : float3(0.46,0.44,0.42);
+        float3 snow  = mode == 2 ? float3(0.62,0.72,0.88) : float3(0.95,0.97,1.0);
+        float3 albedo = mix(sand,grass,smoothstep(0.35,1.35,p.y));
+        albedo = mix(albedo,rock,smoothstep(0.18,0.42,slope));
+        albedo = mix(albedo,snow,smoothstep(7.4,9.6,p.y)*(1.0-smoothstep(0.32,0.55,slope)));
+        float diff = saturate(dot(n,sunDir));
+        float amb = mode == 2 ? 0.30 : 0.38;
+        float3 sunLight = mode == 1 ? float3(1.0,0.68,0.42) : (mode == 2 ? float3(0.55,0.72,1.0) : float3(1.0,0.96,0.88));
+        col = albedo*(amb+diff*sunLight*0.85);
+        float fog = 1.0-exp(-bestT*0.0095);
+        col = mix(col,fogCol,fog);
+    } else if (hitWater) {
+        float3 p = ro+rd*bestT;
+        float w1 = sin(p.x*1.1+t*1.6)*0.03+cos(p.z*1.3-t*1.2)*0.03;
+        float3 wn = normalize(float3(w1,1.0,cos(p.x*0.9-t*1.1)*0.03));
+        float fres = pow(1.0-saturate(-dot(rd,wn)),3.5);
+        float3 refl = skyColor(reflect(rd,wn),tod,t);
+        float3 deep = mode == 1 ? float3(0.06,0.16,0.28) : (mode == 2 ? float3(0.02,0.06,0.12) : float3(0.04,0.34,0.52));
+        float spec = pow(saturate(dot(reflect(rd,wn),sunDir)),60.0);
+        col = mix(deep,refl,0.28+0.68*fres)+spec*(mode == 1 ? float3(1.0,0.75,0.45) : float3(0.95,0.98,1.0))*0.9;
+        float fog = 1.0-exp(-bestT*0.0085);
+        col = mix(col,fogCol,fog);
+    }
+
+    // Glowing collectible Star Crystals, vertical beacons, and energy pulse orb (`u.orb[0..7]`).
+    for (int i=0;i<orbCount;i++) {
+        float3 cp = orbs[i].at.xyz;
+        float r = max(0.15,orbs[i].at.w);
+        float3 oc = ro-cp;
+        float b = dot(oc,rd);
+        float disc = b*b-dot(oc,oc)+r*r;
+        if (disc > 0.0 && b < 0.0) {
+            float hitT = -b-sqrt(disc);
+            if (hitT > 0.05 && hitT < bestT) {
+                float3 n = normalize(oc+rd*hitT);
+                float rim = pow(1.0-saturate(-dot(n,rd)),1.8);
+                col = mix(orbs[i].tint.rgb*0.75,float3(1.0),0.35+0.65*rim);
+                bestT = hitT;
+            }
+        }
+        // Soft vertical light beacon for uncollected crystals (radius >= 0.5m).
+        if (r >= 0.5) {
+            float2 dXZ = rd.xz;
+            float dl = dot(dXZ,dXZ);
+            if (dl > 1e-4) {
+                float pt = -dot(ro.xz-cp.xz,dXZ)/dl;
+                if (pt > 0.5 && pt < bestT) {
+                    float py = ro.y+rd.y*pt;
+                    if (py > cp.y-1.0 && py < cp.y+18.0) {
+                        float perp = length((ro.xz+dXZ*pt)-cp.xz);
+                        float beam = exp(-perp*perp*4.2)*exp(-(max(0.0,py-cp.y))*0.10)*0.36;
+                        col += orbs[i].tint.rgb*beam;
+                    }
+                }
+            }
+        }
+    }
+    return col;
 }
 
 // Small soft copy of the room, used behind the glass and past the camera's edges.
@@ -107,6 +258,11 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
             float2 sbsUV = float2((eye < 0.0 ? 0.0 : 0.5)+eyeUV.x*0.5,eyeUV.y);
             float edge = 1.0-smoothstep(0.95,1.06,max(abs(uv.x),abs(uv.y)));
             color = media[11].sample(s,sbsUV).rgb*edge;
+        } else if (vrMode == 5) {
+            float3 localDir = normalize(float3(uv,-1.0));
+            float3 wd = normalize(u.vrX.xyz*localDir.x+u.vrY.xyz*localDir.y+u.vrZ.xyz*localDir.z);
+            float3 ro = u.worldPos.xyz+u.vrX.xyz*(eye*u.warp.z*2.5);
+            color = openWorld(ro,wd,u.worldPos.w,u.flags.w,u.orb,int(u.mood.w));
         } else {
             float3 localDir = normalize(float3(uv,-1.0));
             float3 wd = normalize(u.vrX.xyz*localDir.x+u.vrY.xyz*localDir.y+u.vrZ.xyz*localDir.z);
@@ -146,7 +302,7 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
     float3 from = float3(shift,0,0);
 
     // Bubbles.
-    if (u.flags.x < 0.5) for (int i=0;i<int(u.mood.w);i++) {
+    if (u.flags.x < 0.5 && int(u.flags.z+0.5) != 5) for (int i=0;i<int(u.mood.w);i++) {
         float3 ray = normalize(dir), o = from-u.orb[i].at.xyz;
         float r = u.orb[i].at.w, h = dot(o,ray), k = h*h-dot(o,o)+r*r;
         if (k <= 0.0 || h >= 0.0) continue;

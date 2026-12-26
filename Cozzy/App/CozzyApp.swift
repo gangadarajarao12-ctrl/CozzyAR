@@ -20,8 +20,8 @@ struct Root: View {
                     store.reloadSaved()
                 }
             } else {
-                Home(store: store) { mode, vrURL in
-                    self.headset = Headset(mode: mode, vrURL: vrURL)
+                Home(store: store) { mode, vrURL, startWorld in
+                    self.headset = Headset(mode: mode, vrURL: vrURL, startWorld: startWorld)
                 }
             }
         }
@@ -53,7 +53,7 @@ private enum HomeSheet: Identifiable, Equatable {
 
 struct Home: View {
     @Bindable var store: AppConfigStore
-    let open: (Headset.Mode, URL?) -> Void
+    let open: (Headset.Mode, URL?, Bool) -> Void
 
     @State private var blocked = false
     @State private var activeSheet: HomeSheet?
@@ -81,7 +81,7 @@ struct Home: View {
                 SettingsSheetView(
                     store: store,
                     initialTab: tab,
-                    onOpenGrid: { open(.grid, nil) },
+                    onOpenGrid: { open(.grid, nil, false) },
                     onOpenSignIn: {
                         Task { @MainActor in
                             try? await Task.sleep(for: .milliseconds(220))
@@ -96,7 +96,7 @@ struct Home: View {
             case .vrPicker:
                 VRFilePicker { url in
                     Task { @MainActor in
-                        if await AVCaptureDevice.requestAccess(for: .video) { open(.live, url) } else { blocked = true }
+                        if await AVCaptureDevice.requestAccess(for: .video) { open(.live, url, false) } else { blocked = true }
                     }
                 }
             }
@@ -234,6 +234,17 @@ struct Home: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                 QuickActionTile(
+                    icon: "mountain.2.fill",
+                    tint: .teal,
+                    title: "Sky Islands 360°",
+                    subtitle: "Open-world 3D VR exploration with full DualShock 4 gamepad controls",
+                    action: {
+                        Task { @MainActor in
+                            if await AVCaptureDevice.requestAccess(for: .video) { open(.live, nil, true) } else { blocked = true }
+                        }
+                    }
+                )
+                QuickActionTile(
                     icon: "view.3d",
                     tint: .blue,
                     title: "360° & 3D Video",
@@ -275,7 +286,7 @@ struct Home: View {
 
     private func begin() {
         Task { @MainActor in
-            if await AVCaptureDevice.requestAccess(for: .video) { open(.live, nil) } else { blocked = true }
+            if await AVCaptureDevice.requestAccess(for: .video) { open(.live, nil, false) } else { blocked = true }
         }
     }
 }
