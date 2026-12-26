@@ -377,3 +377,70 @@ console.log('PASS direct VR media URL extraction rejects MSE blob URLs');
   assert.equal(st.is360, false, 'flat 2D video without .ytp-webgl-canvas must report is360=false');
   console.log('PASS vrStatus reports is360=false on flat 2D videos');
 }
+
+// TDD Regression 7: Crisp 1080p desktop / 540p mobile WKWebView resolution + built-in YouTube/web ad blocker + HQ request.
+{
+  assert.ok(source.includes('CGSize(width:1920,height:1080)'), 'desktopSize must be upgraded to 1920x1080 (1080p) for crisp AR/VR clarity');
+  assert.ok(source.includes('CGSize(width:960,height:540)'), 'mobileSize must be upgraded to 960x540 (540p) for crisp mobile pages');
+  assert.ok(source.includes('WKContentRuleListStore'), 'Web.swift must include native WKContentRuleListStore network ad/tracker blocking');
+
+  let adStyleNode = null;
+  let skippedClicked = 0;
+  let requestedRange = null;
+  let isAdPlaying = true;
+  const adVideo = { paused: false, muted: false, playbackRate: 1, duration: 15, currentTime: 2 };
+  const skipBtn = { click() { skippedClicked++; } };
+  const player = {
+    classList: { contains: c => c === 'ad-showing' && isAdPlaying },
+    setPlaybackQualityRange(minQ, maxQ) { requestedRange = [minQ, maxQ]; },
+  };
+  const gl360 = { getBoundingClientRect: () => ({ width: 1920, height: 1080 }) };
+  const adDoc = {
+    head: { appendChild(n) { adStyleNode = n; } },
+    documentElement: { appendChild(n) { adStyleNode = n; } },
+    body: {},
+    activeElement: null,
+    getElementById: id => id === '__cozzy_adblock_style' ? adStyleNode : null,
+    createElement: tag => ({ tagName: tag.toUpperCase(), id: '', textContent: '', remove() { adStyleNode = null; } }),
+    elementFromPoint: () => null,
+    querySelector: sel => {
+      if (sel === '#movie_player') return player;
+      if (sel === '.ytp-webgl-canvas') return gl360;
+      if (sel.includes('skip-ad')) return isAdPlaying ? skipBtn : null;
+      if (sel === 'video') return adVideo;
+      return null;
+    },
+    querySelectorAll: sel => sel === 'video' ? [adVideo] : (sel === '.ytp-webgl-canvas' ? [gl360] : []),
+  };
+  const adWin = { scrollBy() {} };
+  vm.runInNewContext(script, {
+    window: adWin, document: adDoc, location: { origin: 'https://www.youtube.com', hostname: 'www.youtube.com' },
+    URL, addEventListener() {}, setTimeout() {}, setInterval() {},
+    getComputedStyle: () => ({ overflowX: 'visible', overflowY: 'visible' }),
+  });
+  assert.equal(typeof adWin.__cozzy.setAdBlock, 'function', 'setAdBlock API must exist');
+  assert.equal(typeof adWin.__cozzy.adSweep, 'function', 'adSweep API must exist');
+  assert.equal(typeof adWin.__cozzy.preferQuality, 'function', 'preferQuality API must exist');
+
+  adWin.__cozzy.setAdBlock(true);
+  assert.ok((adStyleNode?.textContent || '').includes('ytd-ad-slot-renderer'), 'ad blocker CSS hides YouTube ad slots');
+  assert.ok((adStyleNode?.textContent || '').includes('.adsbygoogle'), 'ad blocker CSS hides generic browser ads');
+
+  adWin.__cozzy.adSweep();
+  assert.equal(skippedClicked, 1, 'adSweep clicks YouTube Skip Ad button');
+  assert.equal(adVideo.muted, true, 'adSweep mutes active ad');
+  assert.ok(adVideo.playbackRate >= 8, 'adSweep accelerates active ad');
+
+  // When ad ends, audio and speed MUST restore cleanly so real video plays normally.
+  isAdPlaying = false;
+  adWin.__cozzy.adSweep();
+  assert.equal(adVideo.muted, false, 'adSweep restores user mute state after ad ends');
+  assert.equal(adVideo.playbackRate, 1, 'adSweep restores 1x playbackRate after ad ends');
+
+  adWin.__cozzy.setAdBlock(false);
+  assert.equal(adStyleNode, null, 'setAdBlock(false) removes ad blocker style cleanly');
+
+  adWin.__cozzy.preferQuality();
+  assert.deepEqual(requestedRange, ['hd1440', 'highres'], 'preferQuality requests sharp HD/4K on 360 YouTube videos');
+  console.log('PASS 1080p quality upgrade, native+CSS ad blocker, YouTube ad auto-skip/restore, and HQ request');
+}

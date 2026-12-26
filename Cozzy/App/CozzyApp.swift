@@ -191,7 +191,7 @@ struct Home: View {
                 .foregroundStyle(.tint)
             Text("Enter Your AR Desk")
                 .font(.system(size: 26, weight: .bold, design: .rounded))
-            Text("Floating 720p web screens, cinema 360° / 3D theater, and live PC & SteamVR streaming controlled with DualShock 4.")
+            Text("Floating 1080p web screens, cinema 360° / 3D theater, and live PC & SteamVR streaming controlled with DualShock 4.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -199,7 +199,7 @@ struct Home: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 8) {
-                profileTag(store.prefs.desktopBrowser ? "Desktop 720p" : "Mobile 288p", icon: "macwindow")
+                profileTag(store.prefs.desktopBrowser ? "Desktop 1080p" : "Mobile 540p", icon: "macwindow")
                 profileTag(store.prefs.autoPCGamepad ? "PC Pad Auto" : "PC Mouse", icon: "gamecontroller")
             }
 

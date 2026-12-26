@@ -267,9 +267,17 @@ struct SettingsSheetView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Default Web Page Mode").font(.subheadline.weight(.medium))
                 Picker("Browser Mode", selection: $store.prefs.desktopBrowser) {
-                    Text("Desktop (720p)").tag(true)
-                    Text("Mobile (288p)").tag(false)
+                    Text("Desktop (1080p)").tag(true)
+                    Text("Mobile (540p)").tag(false)
                 }.pickerStyle(.segmented)
+            }
+            Divider().overlay(Color.white.opacity(0.08))
+            Toggle(isOn: $store.prefs.adBlock) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Ad Blocker (YouTube & Browser)").font(.subheadline.weight(.medium))
+                    Text("Blocks ad/tracker networks and auto-skips YouTube video ads")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Divider().overlay(Color.white.opacity(0.08))
             VStack(alignment: .leading, spacing: 6) {

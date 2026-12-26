@@ -116,6 +116,7 @@ import SwiftUI
         padEngine.pointerSpeed = prefs.pointerSpeed
         padEngine.scrollSpeed = prefs.scrollSpeed
         padEngine.invertScroll = prefs.invertScroll
+        web.adBlockEnabled = prefs.adBlock
     }
     private func fresh() {
         lens = Lens.load()
@@ -957,7 +958,7 @@ import SwiftUI
         return out
     }
     private func picture(_ image:CGImage) -> MTLTexture? {
-        guard let c = Renderer.canvas(min(1536,image.width),min(864,image.height)) else { return nil }
+        guard let c = Renderer.canvas(min(1920,image.width),min(1080,image.height)) else { return nil }
         c.draw(image,in:CGRect(x:0,y:0,width:c.width,height:c.height))
         return renderer?.upload(c)
     }

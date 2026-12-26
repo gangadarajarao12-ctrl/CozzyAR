@@ -171,6 +171,42 @@ struct CozzyPrefs: Codable, Equatable {
     var desktopBrowser = true
     var defaultMood: Float = 0
     var autoPCGamepad = false
+    var adBlock = true
+
+    init(
+        pointerSpeed: Float = 1.0,
+        scrollSpeed: Float = 1.0,
+        invertScroll: Bool = false,
+        haptics: Bool = true,
+        sounds: Bool = true,
+        desktopBrowser: Bool = true,
+        defaultMood: Float = 0,
+        autoPCGamepad: Bool = false,
+        adBlock: Bool = true
+    ) {
+        self.pointerSpeed = pointerSpeed
+        self.scrollSpeed = scrollSpeed
+        self.invertScroll = invertScroll
+        self.haptics = haptics
+        self.sounds = sounds
+        self.desktopBrowser = desktopBrowser
+        self.defaultMood = defaultMood
+        self.autoPCGamepad = autoPCGamepad
+        self.adBlock = adBlock
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pointerSpeed = try c.decodeIfPresent(Float.self, forKey: .pointerSpeed) ?? 1.0
+        scrollSpeed = try c.decodeIfPresent(Float.self, forKey: .scrollSpeed) ?? 1.0
+        invertScroll = try c.decodeIfPresent(Bool.self, forKey: .invertScroll) ?? false
+        haptics = try c.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
+        sounds = try c.decodeIfPresent(Bool.self, forKey: .sounds) ?? true
+        desktopBrowser = try c.decodeIfPresent(Bool.self, forKey: .desktopBrowser) ?? true
+        defaultMood = try c.decodeIfPresent(Float.self, forKey: .defaultMood) ?? 0
+        autoPCGamepad = try c.decodeIfPresent(Bool.self, forKey: .autoPCGamepad) ?? false
+        adBlock = try c.decodeIfPresent(Bool.self, forKey: .adBlock) ?? true
+    }
 
     func clamped() -> CozzyPrefs {
         var p = self

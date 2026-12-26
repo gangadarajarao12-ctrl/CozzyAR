@@ -464,13 +464,16 @@ check(abs(customLens.viewer.separation - 74) < 0.01 && abs(customLens.viewer.foc
       && abs(customLens.viewer.strength - 1.3) < 0.01,"Lens.nudge adjusts live optical alignment smoothly inside clamps")
 Lens.save(Lens())
 
-var customPrefs = CozzyPrefs(pointerSpeed: 2.8, scrollSpeed: 0.2, invertScroll: true, haptics: false, sounds: false, desktopBrowser: false, defaultMood: 0.55, autoPCGamepad: true)
+var customPrefs = CozzyPrefs(pointerSpeed: 2.8, scrollSpeed: 0.2, invertScroll: true, haptics: false, sounds: false, desktopBrowser: false, defaultMood: 0.55, autoPCGamepad: true, adBlock: false)
 CozzyPrefs.save(customPrefs)
 let loadedPrefs = CozzyPrefs.load()
 check(abs(loadedPrefs.pointerSpeed - 2.0) < 0.01 && abs(loadedPrefs.scrollSpeed - 0.5) < 0.01
       && loadedPrefs.invertScroll && !loadedPrefs.haptics && !loadedPrefs.sounds
-      && !loadedPrefs.desktopBrowser && abs(loadedPrefs.defaultMood - 0.55) < 0.01 && loadedPrefs.autoPCGamepad,
+      && !loadedPrefs.desktopBrowser && abs(loadedPrefs.defaultMood - 0.55) < 0.01 && loadedPrefs.autoPCGamepad && !loadedPrefs.adBlock,
       "CozzyPrefs clamps, saves and reloads all user preferences cleanly")
+let legacyPrefs = try! JSONDecoder().decode(CozzyPrefs.self, from: Data(#"{"pointerSpeed":1.2,"desktopBrowser":true}"#.utf8))
+check(legacyPrefs.adBlock && abs(legacyPrefs.pointerSpeed - 1.2) < 0.01,
+      "legacy cozzy.prefs.v1 JSON without adBlock decodes cleanly with adBlock enabled")
 CozzyPrefs.save(CozzyPrefs())
 
 // PadEngine respects pointerSpeed, scrollSpeed and invertScroll preferences end-to-end.

@@ -9,11 +9,22 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
     enum Site: String { case youtube, anime, movies, browser }
     struct TabKey: Hashable { let win:Int, tab:Int }
 
-    static let desktopSize = CGSize(width:1280,height:720)
-    static let mobileSize = CGSize(width:512,height:288)
+    static let desktopSize = CGSize(width:1920,height:1080)
+    static let mobileSize = CGSize(width:960,height:540)
     private static let edge:CGFloat = 10
     private static let maxLiveWindows = 6
     private static let maxWarmViews = 8
+    private static let blockedNavHosts = ["doubleclick.net","popads.net","popcash.net","propellerads.com","exoclick.com","juicyads.com"]
+    private static let adRuleID = "cozzy.adblock.v1"
+    private static let adRuleJSON = """
+    [
+      {"trigger":{"url-filter":"^https?://([a-z0-9-]+[.])*(doubleclick|googlesyndication|googleadservices|google-analytics|googletagmanager|amazon-adsystem|adnxs|taboola|outbrain|pubmatic|rubiconproject|openx|criteo|popads|popcash|propellerads|exoclick|juicyads|zedo|moatads|scorecardresearch|quantserve|adsrvr|advertising)[.]com/"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"^https?://([a-z0-9-]+[.])*(doubleclick|popads|popcash)[.]net/"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"^https?://([a-z0-9-]+[.])*adservice[.]google[.]"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"^https?://([a-z0-9-]+[.])*youtube[.]com/(pagead/|api/stats/ads|ptracking|get_midroll_info)"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":".*"},"action":{"type":"css-display-none","selector":"ytd-ad-slot-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,.ytp-ad-overlay-container,.ytp-ad-image-overlay,#player-ads,ins.adsbygoogle,.adsbygoogle,[id^='div-gpt-ad']"}}
+    ]
+    """
 
     @MainActor private final class Surface {
         let pair = PairView(), clip = UIView(), sheet = UIView()
@@ -57,12 +68,23 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
     private var tabs:[TabKey:Tab] = [:]
     private var recentWins:[Int] = []
     private(set) var liveFocus:Int?
+    private var adRules:WKContentRuleList?
+    var adBlockEnabled:Bool = true
     var wantsKeys:((Int)->Void)?
     var wantsFullscreen:((Int)->Void)?
 
     override init() {
         super.init()
         base.backgroundColor = .black
+        WKContentRuleListStore.default().compileContentRuleList(forIdentifier:Self.adRuleID,encodedContentRuleList:Self.adRuleJSON) { [weak self] list, _ in
+            Task { @MainActor in
+                guard let self, let list else { return }
+                self.adRules = list
+                if self.adBlockEnabled {
+                    for (_,tab) in self.tabs { tab.view?.configuration.userContentController.add(list) }
+                }
+            }
+        }
     }
 
     static func configuration(desktop:Bool = true) -> WKWebViewConfiguration {
@@ -81,6 +103,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
     private func makeView(desktop:Bool,muted:Bool) -> WKWebView {
         let c = Self.configuration(desktop:desktop)
         c.userContentController.addUserScript(WKUserScript(source:Self.script,injectionTime:.atDocumentStart,forMainFrameOnly:false))
+        if adBlockEnabled, let adRules { c.userContentController.add(adRules) }
         c.userContentController.add(Relay(self),name:"cozzy")
         let size = desktop ? Self.desktopSize : Self.mobileSize
         let v = WKWebView(frame:CGRect(origin:CGPoint(x:Self.edge,y:Self.edge),size:size),configuration:c)
@@ -510,6 +533,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
             if let u = v.url { tabs[k]?.url = u }
             if tabs[k]?.muted == true { v.evaluateJavaScript("window.__cozzy&&__cozzy.mute(true)") { _,_ in } }
             if tabs[k]?.fullscreen == true { v.evaluateJavaScript("window.__cozzy&&__cozzy.fullscreen(true)") { _,_ in } }
+            v.evaluateJavaScript("if(window.__cozzy){__cozzy.setAdBlock(\(adBlockEnabled ? "true" : "false"));__cozzy.preferQuality();}") { _,_ in }
         }
         let name = v.url?.host?.replacingOccurrences(of:"www.",with:"").replacingOccurrences(of:"m.youtube",with:"youtube")
         let cleanTitle = (v.title?.trimmingCharacters(in:.whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : String($0.prefix(24)) }
@@ -528,6 +552,10 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
     func webView(_ v:WKWebView,decidePolicyFor a:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
         let isDesktop = key(of:v).flatMap { tabs[$0]?.desktop } ?? true
         guard let url = a.request.url else { decisionHandler(.cancel); return }
+        if adBlockEnabled, let host = url.host?.lowercased(),
+           Self.blockedNavHosts.contains(where:{ host == $0 || host.hasSuffix("."+$0) }) {
+            decisionHandler(.cancel); return
+        }
         guard let safe = inAppURL(url,desktop:isDesktop) else { decisionHandler(.cancel); return }
         if safe != url && a.targetFrame?.isMainFrame != false {
             v.load(URLRequest(url:safe))
@@ -628,7 +656,62 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         if (href.startsWith('vnd.youtube://')) return 'https://www.youtube.com/' + href.slice(14);
         return null;
       };
+      let adOn = false, adTimer = null, adWasMuted = false, adWasRate = 1, adActive = false;
+      const adCSS = 'ytd-ad-slot-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,.ytp-ad-overlay-container,.ytp-ad-image-overlay,#player-ads,ins.adsbygoogle,.adsbygoogle,[id^="div-gpt-ad"]{display:none!important}';
       const api = {
+        setAdBlock(on) {
+          adOn = !!on;
+          const old = document.getElementById('__cozzy_adblock_style');
+          if (!adOn) {
+            if (old) old.remove();
+            if (adTimer && typeof clearInterval === 'function') { clearInterval(adTimer); adTimer = null; }
+            return;
+          }
+          if (!old && document.createElement) {
+            const st = document.createElement('style');
+            st.id = '__cozzy_adblock_style';
+            st.textContent = adCSS;
+            const root = document.head || document.documentElement;
+            if (root && root.appendChild) root.appendChild(st);
+          }
+          if (!adTimer && typeof setInterval === 'function') {
+            adTimer = setInterval(() => { if (adOn) api.adSweep(); }, 450);
+          }
+        },
+        adSweep() {
+          if (!adOn || !document.querySelector) return;
+          const player = document.querySelector('#movie_player');
+          if (!player) return;
+          const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+          if (skip && skip.click) { try { skip.click(); } catch (_) {} }
+          const showing = !!(player.classList && player.classList.contains('ad-showing'));
+          const v = document.querySelector('video');
+          if (showing && v) {
+            if (!adActive) {
+              adActive = true;
+              adWasMuted = !!v.muted;
+              adWasRate = Number(v.playbackRate || 1) || 1;
+            }
+            v.muted = true;
+            if (Number(v.playbackRate || 1) < 16) v.playbackRate = 16;
+            if (isFinite(v.duration) && v.duration > 0.5 && v.currentTime < v.duration - 0.25) {
+              try { v.currentTime = Math.max(v.currentTime, v.duration - 0.1); } catch (_) {}
+            }
+          } else if (adActive && v) {
+            adActive = false;
+            v.muted = adWasMuted;
+            v.playbackRate = adWasRate || 1;
+          }
+        },
+        preferQuality() {
+          if (!document.querySelector) return;
+          const player = document.querySelector('#movie_player');
+          if (!player || typeof player.setPlaybackQualityRange !== 'function') return;
+          const is360 = !!document.querySelector('.ytp-webgl-canvas');
+          try {
+            player.setPlaybackQualityRange(is360 ? 'hd1440' : 'hd1080', 'highres');
+          } catch (_) {}
+        },
         tap(x,y) {
           const raw = find(x,y); if (!raw) return;
           if (raw.tagName === 'IFRAME') { into(raw,{act:'tap'},x,y); return; }
