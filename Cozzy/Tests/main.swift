@@ -518,12 +518,12 @@ check(we.gliding || we.grounded,"Holding R2 in mid-air activates gliding")
 // R1 cycles Daylight -> Sunset -> Aurora Night.
 let todEv = we.step(dt:1.0/60,input:PadInput(connected:true,isDualShock:true,r1:true),head:Pose())
 check(we.timeOfDay == .sunset && todEv.contains(.timeChanged(.sunset)),"R1 cycles Sky Islands time of day")
-// Square fires pulse orb straight ahead and collects crystal placed in front.
-we.crystals[0].pos = we.playerPos + unit(-we.viewBasis(head:Pose()).z) * 3.0
+// Square fires pulse orb straight ahead and collects distant crystal several frames later.
+we.crystals[0].pos = we.playerPos + unit(-we.viewBasis(head:Pose()).z) * 12.0
 let pEv = we.step(dt:1.0/60,input:PadInput(connected:true,isDualShock:true,x:true),head:Pose())
 check(pEv.contains(.pulsed) && we.pulse.active,"Square fires energy pulse orb forward")
 var hitCollected = false
-for _ in 0..<15 {
+for _ in 0..<25 {
     let evs = we.step(dt:1.0/60,input:PadInput(connected:true,isDualShock:true),head:Pose())
     if evs.contains(where:{ if case .collected = $0 { return true }; return false }) { hitCollected = true; break }
 }
