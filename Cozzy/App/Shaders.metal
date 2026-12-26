@@ -17,10 +17,11 @@ struct Uniforms {
     float4 centers;            // left eye xy, right eye xy in mm
     float4 warp;               // k1, k2, half eye distance m, room picture distance m
     float4 cam;                // camera focal xy, centre xy, all relative to the picture size
-    float4 flags;              // alignment grid, camera ready, -, time
+    float4 flags;              // alignment grid, camera ready, vrMode (0 AR, 1 SteamVR, 2 360, 3 360 TB, 4 180 SBS), time
     float4 mood;               // dim, fade in, panel count, bubble count
     float4 reticleDir;         // xyz head-space aim unit vector, w depth in metres
     float4 reticleState;       // alpha, press (0..1), mode (0 air, 1 button, 2 content, 3 move), exitHold (0..1)
+    float4 vrX, vrY, vrZ;      // VR dimension rotation columns relative to calibrated horizontal gaze
     Panel panel[12];           // far to near
     Orb orb[8];
 };
@@ -96,15 +97,37 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
     float px = 25.4/460.0/u.display.w;           // size of one screen pixel in view units
     float shift = eye*u.warp.z;
 
-    // Room passthrough with cozy twilight and cinema dimming, OR full-FOV 360 SteamVR stereo mode (flags.z > 0.5).
+    // Room passthrough, SteamVR full-FOV, OR true spherical 360 / 180 VR Dimension ("another dimension").
     float2 q = uv+float2(shift/u.warp.w,0);
     float2 c = u.cam.zw+float2(q.x,-q.y)*u.cam.xy;
-    float3 color = float3(0.012,0.015,0.022);
+    float3 color = float3(0.010,0.012,0.018);
     if (u.flags.z > 0.5) {
-        float2 eyeUV = clamp(uv*0.5+0.5,0.0,1.0);
-        float2 sbsUV = float2((eye < 0.0 ? 0.0 : 0.5)+eyeUV.x*0.5,eyeUV.y);
-        float edge = 1.0-smoothstep(0.95,1.06,max(abs(uv.x),abs(uv.y)));
-        color = media[11].sample(s,sbsUV).rgb*edge;
+        int vrMode = int(u.flags.z+0.5);
+        if (vrMode == 1) {
+            float2 eyeUV = clamp(uv*0.5+0.5,0.0,1.0);
+            float2 sbsUV = float2((eye < 0.0 ? 0.0 : 0.5)+eyeUV.x*0.5,eyeUV.y);
+            float edge = 1.0-smoothstep(0.95,1.06,max(abs(uv.x),abs(uv.y)));
+            color = media[11].sample(s,sbsUV).rgb*edge;
+        } else {
+            float3 localDir = normalize(float3(uv,-1.0));
+            float3 wd = normalize(u.vrX.xyz*localDir.x+u.vrY.xyz*localDir.y+u.vrZ.xyz*localDir.z);
+            float yaw = atan2(wd.x,-wd.z);
+            float pitch = asin(clamp(wd.y,-1.0,1.0));
+            if (vrMode == 2 || vrMode == 3) {
+                constexpr sampler wrapU(filter::linear,address::repeat,address::clamp_to_edge);
+                float v = 0.5-pitch/3.14159265;
+                float2 sUV = vrMode == 3 ? float2(yaw/6.2831853+0.5,(eye < 0.0 ? 0.0 : 0.5)+v*0.5) : float2(yaw/6.2831853+0.5,v);
+                color = media[11].sample(wrapU,sUV).rgb;
+            } else {
+                float u180 = yaw/3.14159265+0.5;
+                float v180 = 0.5-pitch/3.14159265;
+                if (u180 >= 0.0 && u180 <= 1.0) {
+                    float rim = 1.0-smoothstep(0.46,0.50,abs(u180-0.5));
+                    float2 sbs = float2((eye < 0.0 ? 0.0 : 0.5)+clamp(u180,0.0,1.0)*0.5,v180);
+                    color = mix(color,media[11].sample(s,sbs).rgb,rim);
+                }
+            }
+        }
     } else {
         float3 room = float3(0.015,0.017,0.022);
         if (u.flags.y > 0.5) {
@@ -154,13 +177,20 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
         float d = boxSDF(p,extent,w.pn.w);
         float2 t = p/extent*float2(0.5,-0.5)+0.5;
 
-        if (w.look.x > 0.5) {
+        if (w.look.x > 0.5 && w.look.w < 0.5) {
             float shade = boxSDF(p-float2(0,-0.022),extent*0.98,w.pn.w);
             float softShadow = boxSDF(p-float2(0,-0.036),extent*0.96,w.pn.w);
             color *= 1.0-(0.30*exp(-max(shade,0.0)*28.0)+0.18*exp(-max(softShadow,0.0)*12.0))*alpha*step(0.0,d+aa);
         }
         float glass = (1.0-smoothstep(-aa,aa,d))*alpha;
         if (glass > 0.0) {
+            if (w.look.w > 0.5) {
+                float2 v = p-w.view.xy;
+                float vd = boxSDF(v,w.view.zw,0.002);
+                float holeP = (1.0-smoothstep(-aa,aa,vd))*alpha;
+                solid *= 1.0-holeP;
+                continue;
+            }
             float3 body = 0;
             float cover = glass, hole = 0;
             if (w.look.x > 0.5) {

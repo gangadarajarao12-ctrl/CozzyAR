@@ -15,7 +15,7 @@ struct Root: View {
             if let headset {
                 HeadsetScreen(headset:headset) { headset.stop(); self.headset = nil }
             } else {
-                Home { self.headset = Headset(mode:$0) }
+                Home { mode, vrURL in self.headset = Headset(mode:mode,vrURL:vrURL) }
             }
         }
         .onAppear {
@@ -29,9 +29,10 @@ struct Root: View {
 }
 
 struct Home: View {
-    let open:(Headset.Mode)->Void
+    let open:(Headset.Mode,URL?)->Void
     @State private var blocked = false
     @State private var signing = false
+    @State private var pickingVR = false
     @State private var padConnected = PadHost.shared.connected
     @State private var padName = PadHost.shared.controllerName
     @State private var report = Report.shared.last
@@ -94,7 +95,8 @@ struct Home: View {
 
                     HStack(spacing:16) {
                         Button("Sign in to websites") { signing = true }
-                        Button("Check lenses") { open(.grid) }
+                        Button("VR Video") { pickingVR = true }
+                        Button("Check lenses") { open(.grid,nil) }
                         if let report { ShareLink("Report",item:report) }
                     }.font(.callout).padding(.top,6)
                 }
@@ -106,6 +108,13 @@ struct Home: View {
             .padding(.horizontal,24).padding(.vertical,16)
         }
         .sheet(isPresented:$signing) { SignIn() }
+        .sheet(isPresented:$pickingVR) {
+            VRFilePicker { url in
+                Task { @MainActor in
+                    if await AVCaptureDevice.requestAccess(for:.video) { open(.live,url) } else { blocked = true }
+                }
+            }
+        }
         .onAppear { syncPad() }
         .onReceive(NotificationCenter.default.publisher(for:.GCControllerDidConnect)) { _ in syncPad() }
         .onReceive(NotificationCenter.default.publisher(for:.GCControllerDidDisconnect)) { _ in syncPad() }
@@ -129,7 +138,7 @@ struct Home: View {
     }
     private func begin() {
         Task { @MainActor in
-            if await AVCaptureDevice.requestAccess(for:.video) { open(.live) } else { blocked = true }
+            if await AVCaptureDevice.requestAccess(for:.video) { open(.live,nil) } else { blocked = true }
         }
     }
 }

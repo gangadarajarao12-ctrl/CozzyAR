@@ -109,8 +109,10 @@ const dragPlayer = {
   tagName: 'DIV',
   id: 'movie_player',
   getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
-  dispatchEvent(ev) { dragEvents.push({ type: ev.type, x: ev.clientX, y: ev.clientY, buttons: ev.buttons }); return true; },
+  dispatchEvent(ev) { dragEvents.push({ type: ev.type, x: ev.clientX, y: ev.clientY, buttons: ev.buttons, which: ev.which, movementX: ev.movementX }); return true; },
 };
+let mockVideo = null;
+docTree.querySelector = sel => sel.includes('#movie_player') ? dragPlayer : (sel.includes('video') ? mockVideo : null);
 const interactWin = {
   scrollBy() {},
   PointerEvent: function(t, o) { this.type = t; Object.assign(this, o); },
@@ -152,4 +154,15 @@ interactWin.__cozzy.panDrag(-120, 40);
 interactWin.__cozzy.panReset();
 assert.ok(dragEvents.some(e => e.type === 'pointerdown') && dragEvents.filter(e => e.type === 'pointermove').length >= 2 && dragEvents.some(e => e.type === 'pointerup'),
   'panDrag/panReset must drive continuous 360 camera drag and release cleanly');
+assert.ok(dragEvents.some(e => e.type === 'mousemove' && e.which === 1 && e.movementX === -120),
+  'panDrag must supply which=1 and movementX for YouTube WebGL camera');
 console.log('PASS web drag and 360 panDrag event pipeline');
+
+// Direct MP4/HLS video URL extraction skips MSE blob: URLs cleanly.
+mockVideo = { currentSrc: 'https://cdn.example/vr360.mp4', currentTime: 12.5, paused: false, pause() { this.paused = true; } };
+const direct = JSON.parse(interactWin.__cozzy.mediaSource());
+assert.equal(direct.src, 'https://cdn.example/vr360.mp4');
+assert.equal(direct.time, 12.5);
+mockVideo = { currentSrc: 'blob:https://www.youtube.com/1234', currentTime: 5, paused: false };
+assert.equal(interactWin.__cozzy.mediaSource(), null, 'blob: MSE streams must not pretend to be direct AVPlayer URLs');
+console.log('PASS direct VR media URL extraction rejects MSE blob URLs');

@@ -32,7 +32,9 @@ import SwiftUI
     private var typed = "", typingInto:Int?, address = false, keyLayer = 0, keyShifted = false
     private let pc = PCLink()
     private var pcStatus = "", pcFrame:CVPixelBuffer?, pcOn = false, pcTries = 0.0
-    private var vrFullView = false, prevHeadPose:Pose?
+    private let vrPlayer = VRVideoPlayer()
+    private var vrDim:VRDimension = .off, vrOrigin = Pose(), vrSourceWebID:Int? = nil, initialVRURL:URL? = nil
+    private var prevHeadPose:Pose?
     private var pcOrigin = V3(0,0,0), pcHolding = false, pcHoldAt = V2(0.5,0.5), pcHoldSent = 0.0
     // Controller & ambient state.
     private var lastHoverID = -1, lastHoverSpot = -1, lastGrabID:Int? = nil, lastPCPadSent = 0.0, lastPCPadKey = ""
@@ -40,8 +42,9 @@ import SwiftUI
     private var clockText = "", clockAt = -100.0
     private let clockFmt:DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm a"; return f }()
 
-    init(mode:Mode) {
+    init(mode:Mode,vrURL:URL? = nil) {
         self.mode = mode
+        self.initialVRURL = vrURL
         renderer = Renderer()
         super.init()
         ar.delegate = self
@@ -98,16 +101,26 @@ import SwiftUI
         qr.code = nil
         qr.reset()
         if pcOn { pc.sendGamepadReset(); pc.setRelayPaused(false) }
+        vrPlayer.stop()
         web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil
         UIApplication.shared.isIdleTimerDisabled = false
         Report.shared.end()
     }
     private func fresh() {
         if pcOn { pc.sendGamepadReset(); pc.setRelayPaused(false) }
-        web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil; vrFullView = false; prevHeadPose = nil; qr.code = nil
+        vrPlayer.stop()
+        vrDim = .off; vrSourceWebID = nil
+        web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil; prevHeadPose = nil; qr.code = nil
         desk = Desk(dock:Faces.dock); padEngine = PadEngine(); anchors = [:]; painted = [:]; pictures = [:]
         bubbles.stop(); typingInto = nil
         qr.reset()
+        if let vrURL = initialVRURL {
+            vrOrigin = horizontalPose(head)
+            vrPlayer.open(url:vrURL,securityScoped:true,play:true)
+            vrDim = .sphere360
+            desk.showDock(false,head:head)
+            say("360° VR Sphere · R1: 360°/3D/180° · △ Recenter · ○ Exit",3.5)
+        }
     }
     private func runCamera(fresh:Bool) {
         guard ARWorldTrackingConfiguration.isSupported else { Report.shared.note("room tracking is not supported here"); return }
@@ -212,8 +225,9 @@ import SwiftUI
             Report.shared.note("controller active: \(padInput.connected ? padInput.name : "disconnected")")
         }
 
-        let isImmersiveVR = vrFullView && pc.vr && pcFrame != nil && !desk.wins[0].shown
-        for action in padEngine.step(now,input:padInput,head:head,steady:steady,desk:&desk,bubblesPlaying:bubbles.playing,vrImmersive:isImmersiveVR) {
+        let hasImmersiveSphere = (vrDim != .off) && !desk.wins[0].shown && !desk.wins.contains { $0.shown && $0.kind == .keyboard }
+        let hasPortal = !desk.wins[0].shown && vrDim == .off && desk.apps.contains { $0.vr360 && $0.shown }
+        for action in padEngine.step(now,input:padInput,head:head,steady:steady,desk:&desk,bubblesPlaying:bubbles.playing,vrImmersive:hasImmersiveSphere || hasPortal) {
             react(action,now)
         }
         for id in anchors.keys where desk[id] == nil { unpin(id) }
@@ -224,8 +238,8 @@ import SwiftUI
         memory.step(now)
         streamPC(now)
 
-        // Drive head-tracked 360-degree panning inside active 360 web videos when not paused by Dock.
-        if mode != .grid, !desk.wins[0].shown, let w360 = desk.apps.first(where:{ $0.vr360 && $0.shown }), let prev = prevHeadPose {
+        // Drive head-tracked 360-degree panning inside YouTube/WebGL 360 portals when active.
+        if mode != .grid, hasPortal, let w360 = desk.apps.first(where:{ $0.vr360 && $0.shown }), let prev = prevHeadPose {
             let d = headLookDelta(from:prev,to:head)
             let yaw = min(0.18,max(-0.18,d.x))
             let pitch = min(0.18,max(-0.18,d.y))
@@ -236,11 +250,21 @@ import SwiftUI
         prevHeadPose = head
 
         Report.shared.doing("text")
-        let vrTex:MTLTexture? = (vrFullView && pc.vr && !desk.wins[0].shown) ? pcFrame.flatMap { renderer.wrap($0) } : nil
-        let sheets = self.sheets(now,tracking:tracking,steady:steady,pad:padInput,immersiveVR:vrTex != nil)
+        var vrTex:MTLTexture? = nil
+        var activeVRMode:VRDimension = .off
+        if !desk.wins[0].shown && !desk.wins.contains(where:{ $0.shown && $0.kind == .keyboard }) {
+            if pc.vr && vrDim == .steamVR, let f = pcFrame {
+                vrTex = renderer.wrap(f); activeVRMode = .steamVR
+            } else if pcOn && !pc.vr && vrDim != .off && vrDim != .steamVR, let f = pcFrame {
+                vrTex = renderer.wrap(f); activeVRMode = vrDim
+            } else if vrPlayer.hasVideo && vrDim != .off && vrDim != .steamVR, let pb = vrPlayer.copyFrame() {
+                vrTex = renderer.wrap(pb); activeVRMode = vrDim
+            }
+        }
+        let sheets = self.sheets(now,tracking:tracking,steady:steady,pad:padInput,immersiveVR:activeVRMode != .off,portal:hasPortal)
         Report.shared.doing("website")
         let u = scene(view,now)
-        let showing = vrTex == nil && placeWeb(view,u)
+        let showing = (activeVRMode == .off) && placeWeb(view,u)
         Report.shared.doing("drawing")
         let orbs = bubbles.balls.prefix(8).map { b -> OrbData in
             let c = [SIMD3<Float>(0.35,0.75,1),SIMD3(1,0.45,0.7),SIMD3(0.45,1,0.65),SIMD3(1,0.78,0.35)][b.tint%4]
@@ -248,7 +272,7 @@ import SwiftUI
             return OrbData(at:SIMD4(head.local(b.p-head.p),b.r*ramp(0,0.35,age)+0.001),tint:SIMD4(c,1-ramp(8.2,9,age)))
         }
         if view.presentsWithTransaction != showing { view.presentsWithTransaction = showing }
-        if !renderer.render(view,u,sheets,orbs,picture,together:showing,vrTexture:vrTex) { Report.shared.skip() }
+        if !renderer.render(view,u,sheets,orbs,picture,together:showing,vrTexture:vrTex,vrMode:activeVRMode.rawValue) { Report.shared.skip() }
         let padTag = padInput.connected ? padInput.name : "no-pad"
         Report.shared.frame("room \(tracking), windows \(desk.apps.count), heat \(heat), \(padTag)")
     }
@@ -318,14 +342,39 @@ import SwiftUI
         case .shoot(let ray):
             if bubbles.shoot(head.p,ray,at:now) { pop() }
         case .playPause:
-            if let id = web.liveFocus ?? desk.apps.last(where:{ $0.kind == .web })?.id { click(); web.play(id) }
+            click()
+            if vrPlayer.hasVideo && vrDim != .off {
+                vrPlayer.togglePlay()
+                say(vrPlayer.isPlaying ? "Playing" : "Paused",1.5)
+            } else if let id = web.liveFocus ?? desk.apps.last(where:{ $0.kind == .web })?.id {
+                web.play(id)
+            }
+        case .vrCycleMode:
+            if vrDim != .off && vrDim != .steamVR {
+                click()
+                let next = vrDim.nextVideoMode
+                vrDim = next == .off ? .sphere360 : next
+                say("VR Mode: \(vrDim.label)",2.0)
+            }
+        case .vrSeek(let dt):
+            if vrPlayer.hasVideo && vrDim != .off {
+                click()
+                vrPlayer.seek(by:dt)
+                say(dt > 0 ? "+10s" : "-10s",1.2)
+            }
         case .back:
             click()
             if let kbd = desk.wins.first(where:{ $0.shown && $0.kind == .keyboard }) {
                 desk.close(kbd.id); typingInto = nil
-            } else if vrFullView {
-                vrFullView = false
-                desk.summonDock(head:head); pin(Desk.dockID)
+            } else if vrDim != .off {
+                if initialVRURL != nil {
+                    vrPlayer.stop(); vrDim = .off
+                    DispatchQueue.main.async { [weak self] in self?.onExit?() }
+                } else {
+                    vrDim = .off
+                    if vrPlayer.hasVideo { vrPlayer.stop(); vrSourceWebID = nil }
+                    desk.summonDock(head:head); pin(Desk.dockID)
+                }
             } else if desk.wins[0].shown && !desk.following {
                 desk.showDock(false,head:head)
             } else if let id = web.liveFocus ?? desk.apps.last(where:{ $0.kind == .web })?.id {
@@ -347,13 +396,22 @@ import SwiftUI
             }
         case .bringAll:
             click()
-            vrFullView = false
-            for id in desk.bringAll(head:head) { pin(id) }
+            if vrDim != .off {
+                vrOrigin = horizontalPose(head)
+                say("VR view recentered",1.8)
+            } else {
+                for id in desk.bringAll(head:head) { pin(id) }
+            }
         case .toggleDock:
             click()
-            let show = !desk.wins[0].shown
-            if show { desk.summonDock(head:head); pin(Desk.dockID) }
-            else { desk.showDock(false,head:head) }
+            if initialVRURL != nil {
+                vrPlayer.stop(); vrDim = .off
+                DispatchQueue.main.async { [weak self] in self?.onExit?() }
+            } else {
+                let show = !desk.wins[0].shown
+                if show { desk.summonDock(head:head); pin(Desk.dockID) }
+                else { desk.showDock(false,head:head) }
+            }
         case .cycleMood:
             click()
             desk.dimGoal = nextMood(desk.dimGoal)
@@ -424,14 +482,11 @@ import SwiftUI
             case "back": web.back(id)
             case "home": web.home(id)
             case "apps":
-                vrFullView = false
+                vrDim = .off
+                if vrPlayer.hasVideo { vrPlayer.stop(); vrSourceWebID = nil }
                 desk.summonDock(head:head); pin(Desk.dockID)
             case "vr360":
-                let next360 = !(desk[id]?.vr360 ?? false)
-                if !next360 { web.panReset(id) }
-                desk.set360(id,on:next360,head:head); pin(id)
-                web.setFullscreen(id,on:next360)
-                if next360 { say("360° Look Mode ON · Turn head to look around",2.8) }
+                toggleWebVR360(id)
             case "play": web.play(id)
             case "address": keys(for:id,address:true)
             case "type": keys(for:id,address:false)
@@ -441,7 +496,7 @@ import SwiftUI
         case .pc:
             switch spot {
             case "apps":
-                vrFullView = false
+                vrDim = .off
                 desk.summonDock(head:head); pin(Desk.dockID)
             case "gamepad":
                 if pcOn {
@@ -455,16 +510,32 @@ import SwiftUI
             case "up","down": pc.command(spot,at:V2(0.5,0.5))
             case "right": pc.command("right",at:V2(0.5,0.5))
             case "type": keys(for:id,address:false)
+            case "vr360":
+                guard pcOn else { say("Scan QR code on PC first",2.5); break }
+                if pc.vr {
+                    vrDim = vrDim == .steamVR ? .off : .steamVR
+                    say(vrDim == .steamVR ? "SteamVR 360° Full View" : "Floating VR Window",2.2)
+                } else {
+                    vrOrigin = horizontalPose(head)
+                    vrDim = (vrDim == .off || vrDim == .steamVR) ? .sphere360 : vrDim.nextVideoMode
+                    if vrDim != .off {
+                        desk.showDock(false,head:head)
+                        say("My PC VR: \(vrDim.label) · R1 cycles · ○ exits",2.8)
+                    } else {
+                        say("My PC Flat View",1.8)
+                    }
+                }
             case "cinema":
                 if pc.vr {
-                    vrFullView.toggle()
-                    say(vrFullView ? "SteamVR 360° Full View" : "Floating VR Window",2.2)
+                    vrDim = vrDim == .steamVR ? .off : .steamVR
+                    say(vrDim == .steamVR ? "SteamVR 360° Full View" : "Floating VR Window",2.2)
                 } else {
+                    vrDim = .off
                     desk.cinema(id,head:head); pin(id)
                 }
             default:
                 padEngine.pcGameMode = false
-                vrFullView = false
+                vrDim = .off
                 pc.sendGamepadReset()
                 pc.setRelayPaused(false)
                 close(id); pc.stop(); pcOn = false; pcFrame = nil; qr.code = nil
@@ -481,7 +552,40 @@ import SwiftUI
         }
     }
 
+    private func toggleWebVR360(_ id:Int) {
+        if vrDim != .off && vrSourceWebID == id {
+            vrDim = .off; vrPlayer.stop(); vrSourceWebID = nil
+            return
+        }
+        if desk[id]?.vr360 == true {
+            desk.set360(id,on:false,head:head); pin(id)
+            web.panReset(id); web.setFullscreen(id,on:false)
+            return
+        }
+        web.extractDirectMedia(id) { [weak self] media in
+            guard let self else { return }
+            if let media {
+                self.web.pauseMedia(id)
+                self.vrSourceWebID = id
+                self.vrOrigin = horizontalPose(self.head)
+                self.vrPlayer.open(url:media.url,at:media.time,play:!media.paused)
+                self.vrDim = .sphere360
+                self.desk.showDock(false,head:self.head)
+                self.say("360° VR Sphere · R1: 360°/3D/180° · △ Recenter · ○ Exit",3.2)
+            } else {
+                self.desk.set360(id,on:true,head:self.head); self.pin(id)
+                self.web.setFullscreen(id,on:true)
+                self.desk.showDock(false,head:self.head)
+                self.say("360° Portal · Best true 360°/180° 3D: VR Video on Home or PC VR",3.5)
+            }
+        }
+    }
+
     private func toggleWebFullscreen(_ id:Int) {
+        if vrDim != .off && vrSourceWebID == id {
+            vrDim = .off; vrPlayer.stop(); vrSourceWebID = nil
+            return
+        }
         if desk[id]?.vr360 == true {
             desk.set360(id,on:false,head:head); pin(id)
             web.panReset(id); web.setFullscreen(id,on:false)
@@ -493,6 +597,7 @@ import SwiftUI
 
     private func close(_ id:Int) {
         let wasCinema = desk[id]?.cinema != nil || desk[id]?.vr360 == true
+        if vrSourceWebID == id { vrDim = .off; vrPlayer.stop(); vrSourceWebID = nil }
         if typingInto == id { typingInto = nil; for w in desk.wins where w.kind == .keyboard { desk.close(w.id) } }
         web.panReset(id)
         desk.close(id); web.close(id); unpin(id)
@@ -513,7 +618,7 @@ import SwiftUI
         case "games": single(.bubbles,Faces.gamesHalf,Faces.games)
         case "pc":
             single(.pc,Faces.screenHalf,Faces.pc,Faces.screenView)
-            if pc.vr && pcFrame != nil { vrFullView = true }
+            if pc.vr && pcFrame != nil { vrDim = .steamVR }
             if !pcOn { pcStatus = ""; findPC() }
         default:
             guard let site = Web.Site(rawValue:app) else { return }
@@ -574,7 +679,7 @@ import SwiftUI
             do {
                 try self.pc.connect(code) { [weak self] why in
                     guard let self else { return }
-                    self.pc.stop(); self.pcOn = false; self.vrFullView = false; self.pcFrame = nil; self.pcStatus = why; self.findPC()
+                    self.pc.stop(); self.pcOn = false; if self.vrDim == .steamVR || self.vrSourceWebID == nil { self.vrDim = .off }; self.pcFrame = nil; self.pcStatus = why; self.findPC()
                 }
                 self.pcOn = true; self.pcOrigin = self.head.p; self.qr.code = nil; self.click()
             } catch { self.pcStatus = error.localizedDescription }
@@ -588,12 +693,13 @@ import SwiftUI
             let firstVR = pc.vr && pcFrame == nil
             pcFrame = f; pcStatus = pc.vr ? "SteamVR" : "My PC"
             if firstVR {
-                vrFullView = true
+                vrDim = .steamVR
+                vrOrigin = horizontalPose(head)
                 desk.showDock(false,head:head)
                 say("SteamVR 360° Mode · Press Options for Apps",3.0)
             }
         }
-        if now-pc.last > 6 { pc.stop(); pcOn = false; vrFullView = false; pcHolding = false; pcFrame = nil; pcStatus = "The PC stopped answering."; findPC() }
+        if now-pc.last > 6 { pc.stop(); pcOn = false; if vrSourceWebID == nil && !vrPlayer.hasVideo { vrDim = .off }; pcHolding = false; pcFrame = nil; pcStatus = "The PC stopped answering."; findPC() }
     }
 
     // Drawing.
@@ -629,10 +735,15 @@ import SwiftUI
         if now-statusSince > 0.25 || shown.isEmpty { shown = next }
         return shown
     }
-    private func sheets(_ now:Double,tracking:String,steady:Bool,pad:PadInput,immersiveVR:Bool = false) -> [Sheet] {
+    private func sheets(_ now:Double,tracking:String,steady:Bool,pad:PadInput,immersiveVR:Bool = false,portal:Bool = false) -> [Sheet] {
         let words = hint(now,tracking:tracking,steady:steady,pad:pad)
         let clock = statusBar(now)
-        let order = desk.wins.filter { $0.alpha > 0.005 && (!immersiveVR || $0.kind == .launcher || $0.kind == .keyboard) }.sorted { len($0.pose.p-head.p) > len($1.pose.p-head.p) }
+        let order = desk.wins.filter {
+            guard $0.alpha > 0.005 else { return false }
+            if immersiveVR { return $0.kind == .launcher || $0.kind == .keyboard }
+            if portal { return $0.kind == .launcher || $0.kind == .keyboard || $0.vr360 }
+            return true
+        }.sorted { len($0.pose.p-head.p) > len($1.pose.p-head.p) }
         if let top = order.last, top.hover > 0.5, (top.id != lastHoverID || top.lit != lastHoverSpot) {
             lastHoverID = top.id; lastHoverSpot = top.lit
             bump.impactOccurred(intensity:0.32)
@@ -662,7 +773,8 @@ import SwiftUI
                 }
             case .pc:
                 let title = pcFrame != nil ? (pc.vr ? "SteamVR" : (padEngine.pcGameMode ? "PC Gamepad Active" : "My PC · Desktop")) : "Connect your PC"
-                label = paint(w.id,"\(title)|\(w.cinema != nil)|\(padEngine.pcGameMode)|\(pc.vr)") { Faces.drawPc(title,cinema:w.cinema != nil,gameMode:padEngine.pcGameMode,vrMode:pc.vr) }
+                let activePCDim = (pcOn && !pc.vr && vrSourceWebID == nil && !vrPlayer.hasVideo) ? vrDim : .off
+                label = paint(w.id,"\(title)|\(w.cinema != nil)|\(padEngine.pcGameMode)|\(pc.vr)|\(activePCDim.rawValue)") { Faces.drawPc(title,cinema:w.cinema != nil,gameMode:padEngine.pcGameMode,vrMode:pc.vr,vrDim:activePCDim) }
                 if let f = pcFrame { media = renderer?.wrap(f) }
                 else {
                     let key = pcStatus.hashValue
@@ -681,6 +793,15 @@ import SwiftUI
                 label = paint(w.id,"\(bubbles.playing)|\(bubbles.score)|\(left)|\(bubbles.best)|\(bubbles.streak)|\(bubbles.bestStreak)") { Faces.drawGames(playing:bubbles.playing,score:bubbles.score,left:left,best:bubbles.best,streak:bubbles.streak,bestStreak:bubbles.bestStreak) }
             case .memory:
                 label = paint(w.id,"\(memoryCount)|\(memory.open)|\(memory.done.sorted())|\(memory.moves)") { Faces.drawMemory(memory) }
+            }
+            if w.kind == .web && w.vr360 && portal {
+                d.pc = SIMD4(0,0,-1,w.alpha)
+                d.px = SIMD4(1,0,0,1.99)
+                d.py = SIMD4(0,1,0,1.12)
+                d.pn = SIMD4(0,0,1,0.001)
+                d.look = SIMD4(0,1,1,1)
+                d.view = SIMD4(0,0,1.99,1.12)
+                return Sheet(data:d,label:label,media:media)
             }
             let k = w.size
             d.pc = SIMD4(head.local(w.pose.p-head.p),w.alpha)
@@ -716,6 +837,9 @@ import SwiftUI
         u.mood = SIMD4(desk.dim,ramp(0,0.8,Float(now-began)),0,0)
         u.reticleDir = SIMD4(padEngine.reticle.ray,padEngine.reticle.depth)
         u.reticleState = SIMD4(padEngine.reticle.alpha,padEngine.reticle.press,padEngine.reticle.mode.rawValue,padEngine.reticle.exitProgress)
+        u.vrX = SIMD4(vrOrigin.local(head.x),0)
+        u.vrY = SIMD4(vrOrigin.local(head.y),0)
+        u.vrZ = SIMD4(vrOrigin.local(head.z),0)
         return u
     }
     private func placeWeb(_ view:MTKView,_ u:Uniforms) -> Bool {
@@ -723,11 +847,17 @@ import SwiftUI
         guard mode != .grid, bounds.width > 0 else {
             web.placeAll([],in:bounds); return false
         }
+        let dockOpen = desk.wins[0].shown
         func eye(_ w:Win,_ v:Area,_ side:Float,_ center:V2) -> [CGPoint]? {
             var out:[CGPoint] = []
             for q in Web.points {
-                let p = V2(v.c.x+(q.x*2-1)*v.h.x,v.c.y+(1-q.y*2)*v.h.y)*w.size
-                let e = head.local(w.pose.p+w.pose.x*p.x+w.pose.y*p.y-head.p)-V3(side*u.warp.z,0,0)
+                let e:V3
+                if w.vr360 && !dockOpen {
+                    e = V3((q.x*2-1)*1.99 - side*u.warp.z,(1-q.y*2)*1.12,-1.0)
+                } else {
+                    let p = V2(v.c.x+(q.x*2-1)*v.h.x,v.c.y+(1-q.y*2)*v.h.y)*w.size
+                    e = head.local(w.pose.p+w.pose.x*p.x+w.pose.y*p.y-head.p)-V3(side*u.warp.z,0,0)
+                }
                 guard e.z < -0.12 else { return nil }
                 let mm = throughLens(V2(e.x,e.y)/(-e.z),V2(u.warp.x,u.warp.y))*u.display.w+center
                 out.append(CGPoint(x:bounds.width*(0.5+CGFloat(mm.x/u.display.x)),y:bounds.height*(0.5-CGFloat(mm.y/u.display.y))))

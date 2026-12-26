@@ -394,4 +394,44 @@ s.actions = []
 s.stepOnce(PadInput(connected:true,isDualShock:true,b:true),vrImmersive:true)
 check(s.actions.contains(.back),"Circle still backs out of immersive SteamVR cleanly")
 
+// 11. True VR Dimension projection (360° Mono, 360° 3D TB, 180° 3D SBS).
+check(VRDimension.off.nextVideoMode == .sphere360 &&
+      VRDimension.sphere360.nextVideoMode == .sphere360TB &&
+      VRDimension.sphere360TB.nextVideoMode == .dome180SBS &&
+      VRDimension.dome180SBS.nextVideoMode == .off,"VRDimension cycles cleanly through Off -> 360 -> 360 3D -> 180 3D")
+let frontMono = vrSampleUV(ray:V3(0,0,-1),eye:-1,mode:.sphere360)!
+let rightMono = vrSampleUV(ray:V3(1,0,0),eye:-1,mode:.sphere360)!
+let upMono = vrSampleUV(ray:V3(0,1,0),eye:-1,mode:.sphere360)!
+check(abs(frontMono.x - 0.5) < 1e-4 && abs(frontMono.y - 0.5) < 1e-4,"360° forward ray maps to center UV (0.5,0.5)")
+check(abs(rightMono.x - 0.75) < 1e-4 && abs(rightMono.y - 0.5) < 1e-4,"360° right 90 deg ray wraps to u=0.75")
+check(abs(upMono.y) < 1e-4,"360° zenith ray maps to top edge v=0")
+let leftTB = vrSampleUV(ray:V3(0,0,-1),eye:-1,mode:.sphere360TB)!
+let rightTB = vrSampleUV(ray:V3(0,0,-1),eye:1,mode:.sphere360TB)!
+check(abs(leftTB.y - 0.25) < 1e-4 && abs(rightTB.y - 0.75) < 1e-4,"360° 3D Top/Bottom separates left (0.25) and right (0.75) eye hemispheres")
+let left180 = vrSampleUV(ray:V3(0,0,-1),eye:-1,mode:.dome180SBS)!
+let right180 = vrSampleUV(ray:V3(0,0,-1),eye:1,mode:.dome180SBS)!
+let back180 = vrSampleUV(ray:V3(0,0,1),eye:-1,mode:.dome180SBS)
+check(abs(left180.x - 0.25) < 1e-4 && abs(right180.x - 0.75) < 1e-4 && back180 == nil,"180° 3D SBS maps left/right front domes and blacks out behind")
+let tiltedHead = Pose.facing(Pose(),at:V3(0.7,0.4,-0.7))
+let horizon = horizontalPose(tiltedHead)
+check(abs(horizon.y.y - 1.0) < 1e-4 && abs(horizon.forward.y) < 1e-4,"horizontalPose levels VR world horizon upright along current gaze yaw")
+
+// PC chrome spots with Apps + 360 VR fit cleanly with zero collisions, and vrImmersive routes R1/Dpad cleanly.
+let testPCSpots:[Spot] = [
+    Spot(id:"apps",c:V2(-0.342,0.220),h:V2(0.018,0.021)),
+    Spot(id:"gamepad",c:V2(-0.020,0.220),h:V2(0.056,0.021)),
+    Spot(id:"up",c:V2(0.062,0.220),h:V2(0.020,0.021)),
+    Spot(id:"down",c:V2(0.110,0.220),h:V2(0.020,0.021)),
+    Spot(id:"right",c:V2(0.158,0.220),h:V2(0.020,0.021)),
+    Spot(id:"type",c:V2(0.208,0.220),h:V2(0.018,0.021)),
+    Spot(id:"vr360",c:V2(0.256,0.220),h:V2(0.021,0.021)),
+    Spot(id:"cinema",c:V2(0.300,0.220),h:V2(0.017,0.021)),
+    Spot(id:"close",c:V2(0.344,0.220),h:V2(0.018,0.021)),
+]
+check(spotsValid(testPCSpots,half:V2(0.38,0.272)),"My PC bar with Apps + 360 VR button has zero spot overlap")
+s = Sim(); s.actions = []
+s.stepOnce(PadInput(connected:true,isDualShock:true,r1:true),vrImmersive:true)
+s.stepOnce(PadInput(connected:true,isDualShock:true,dpad:V2(1,0)),vrImmersive:true)
+check(s.actions.contains(.vrCycleMode) && s.actions.contains(.vrSeek(10)),"vrImmersive maps R1 to VR projection cycling and D-pad right to +10s seek")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

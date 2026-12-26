@@ -111,6 +111,8 @@ struct PadEngine {
         case bringAll
         case toggleDock
         case cycleMood
+        case vrCycleMode
+        case vrSeek(Double)
         case togglePCGameMode
         case pcPad(PadInput)
         case pcPadReset
@@ -141,7 +143,7 @@ struct PadEngine {
     private var prevTouch1:V2?, prevTouch2:V2?
     private var touch1FreezeUntil = -10.0, twoFingerUntil = -10.0
     private var prevSelect = false, prevTouchClick = false
-    private var prevB = false, prevX = false, prevY = false, prevL2 = false
+    private var prevB = false, prevX = false, prevY = false, prevL2 = false, prevR1 = false
     private var prevDpad = V2(0,0), dpadRepeatAt = 0.0
     private var pcScrollAt = -10.0, pcDragAt = -10.0, pcHoverAt = -10.0, webDragAt = -10.0
     private var lastPCHoverID = -1, lastPCHoverUV = V2(-1,-1)
@@ -217,10 +219,15 @@ struct PadEngine {
                     clean.l2 = input.l2; clean.r2 = input.r2
                     actions.append(.pcPad(clean))
                 }
-                prevB = false
+                prevB = false; prevX = false; prevY = false; prevR1 = false
             } else {
+                if input.a && !prevSelect { actions.append(.playPause) }
+                if input.x && !prevX { actions.append(.playPause) }
                 if input.b && !prevB { actions.append(.back) }
-                prevB = input.b
+                if input.y && !prevY { actions.append(.bringAll) }
+                if input.r1 && !prevR1 { actions.append(.vrCycleMode) }
+                if abs(input.dpad.x) > 0.5 && abs(prevDpad.x) <= 0.5 { actions.append(.vrSeek(input.dpad.x > 0 ? 10 : -10)) }
+                prevSelect = input.a; prevX = input.x; prevB = input.b; prevY = input.y; prevR1 = input.r1; prevDpad = input.dpad
                 var ring:Float = holdRing
                 if holdKey != 3 && !chordWaitRelease {
                     let activeKey = input.menu ? 1 : (input.options ? 2 : 0)
@@ -241,7 +248,11 @@ struct PadEngine {
                 ray:head.local(unit(head.world(V3(aim.x,aim.y,-1)))),
                 depth:1.25, alpha:0, press:0, mode:.content, exitProgress:holdRing
             )
-            prevSelect = false; prevTouchClick = false; prevX = false; prevY = false; prevL2 = false; prevDpad = V2(0,0)
+            if pcGameMode {
+                prevSelect = false; prevTouchClick = false; prevL2 = false; prevDpad = V2(0,0)
+            } else {
+                prevTouchClick = false; prevL2 = false
+            }
             prevTouch1 = nil; prevTouch2 = nil; grab = nil; press = nil; pcDragging = false; webDragging = false; resizingID = nil
             return actions
         }

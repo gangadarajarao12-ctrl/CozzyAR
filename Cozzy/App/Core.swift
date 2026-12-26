@@ -86,6 +86,62 @@ func headLookDelta(from prev:Pose,to curr:Pose) -> V2 {
     return V2(atan2(v.x,-v.z),atan2(v.y,hypot(v.x,v.z)))
 }
 
+/// Immersive VR projection modes rendering true spherical / rectilinear environments around the viewer.
+enum VRDimension: Int, Equatable {
+    case off = 0
+    case steamVR = 1
+    case sphere360 = 2
+    case sphere360TB = 3
+    case dome180SBS = 4
+
+    var label:String {
+        switch self {
+        case .off: return "Off"
+        case .steamVR: return "SteamVR 360°"
+        case .sphere360: return "360°"
+        case .sphere360TB: return "360° 3D"
+        case .dome180SBS: return "180° 3D"
+        }
+    }
+    var nextVideoMode:VRDimension {
+        switch self {
+        case .off: return .sphere360
+        case .sphere360: return .sphere360TB
+        case .sphere360TB: return .dome180SBS
+        default: return .off
+        }
+    }
+}
+
+/// Builds a gravity-upright horizontal reference pose facing the user's current gaze yaw.
+func horizontalPose(_ head:Pose) -> Pose {
+    let f = head.forward
+    let flatFwd = unit(V3(f.x,0,f.z))
+    let horiz = len(V3(f.x,0,f.z)) > 0.05 ? flatFwd : V3(0,0,-1)
+    let z = -horiz, y = V3(0,1,0), x = unit(cross(y,z))
+    return Pose(x:x,y:y,z:z,p:head.p)
+}
+
+/// Maps a 3D world-space ray (eye = -1 left / +1 right) into equirectangular or dome VR video texture coordinates.
+func vrSampleUV(ray:V3,eye:Float,mode:VRDimension) -> V2? {
+    guard mode != .off && mode != .steamVR else { return nil }
+    let d = unit(ray), pi = Float.pi
+    let yaw = atan2(d.x,-d.z)
+    let pitch = asin(min(1,max(-1,d.y)))
+    switch mode {
+    case .sphere360:
+        return V2(yaw / (2 * pi) + 0.5, 0.5 - pitch / pi)
+    case .sphere360TB:
+        let u = yaw / (2 * pi) + 0.5, v = 0.5 - pitch / pi
+        return V2(u, (eye < 0 ? 0 : 0.5) + v * 0.5)
+    case .dome180SBS:
+        guard abs(yaw) <= pi * 0.5 else { return nil }
+        let u = yaw / pi + 0.5, v = 0.5 - pitch / pi
+        return V2((eye < 0 ? 0 : 0.5) + u * 0.5, v)
+    default: return nil
+    }
+}
+
 /// Validates that button hit boxes sit inside their window half-extents with zero overlap.
 func spotsValid(_ spots:[Spot],half:V2) -> Bool {
     for (i,a) in spots.enumerated() {

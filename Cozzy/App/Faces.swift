@@ -49,9 +49,10 @@ import UIKit
         pcSpot("up",0.062),
         pcSpot("down",0.110),
         pcSpot("right",0.158),
-        pcSpot("type",0.208,0.022),
-        pcSpot("cinema",0.260,0.022),
-        pcSpot("close",0.338,0.022),
+        pcSpot("type",0.208,0.018),
+        pcSpot("vr360",0.256,0.021),
+        pcSpot("cinema",0.300,0.017),
+        pcSpot("close",0.344,0.018),
     ]
 
     static let memoryHalf = V2(0.25,0.20)
@@ -232,13 +233,17 @@ import UIKit
         }
     }
 
-    static func drawPc(_ title:String,cinema:Bool,gameMode:Bool,vrMode:Bool = false) -> CGContext? {
+    static func drawPc(_ title:String,cinema:Bool,gameMode:Bool,vrMode:Bool = false,vrDim:VRDimension = .off) -> CGContext? {
         paint(screenHalf) { b in
             let icons = ["apps":"square.grid.2x2.fill","up":"chevron.up","down":"chevron.down","right":"contextualmenu.and.cursorarrow","type":"keyboard","cinema":vrMode ? "view.3d" : "tv","close":"xmark"]
             for s in pc {
                 if s.id == "gamepad" {
                     b.pill(s,color:gameMode ? UIColor(red:0.12,green:0.65,blue:0.38,alpha:0.92) : UIColor(white:1,alpha:0.14))
                     b.text(gameMode ? "Gamepad ON" : "Gamepad",0.017,.bold,1,in:b.box(s))
+                } else if s.id == "vr360" {
+                    let active = vrMode || vrDim != .off
+                    b.pill(s,color:active ? UIColor(red:0.18,green:0.56,blue:0.96,alpha:0.90) : UIColor(white:1,alpha:0.13))
+                    b.text(vrDim != .off ? vrDim.label : "360°",0.0145,.bold,active ? 1 : 0.88,in:b.box(s))
                 } else if let i = icons[s.id] {
                     b.button(s,i,on:(s.id == "cinema" && (cinema || vrMode)))
                 }

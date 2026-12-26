@@ -84,6 +84,9 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         c.userContentController.add(Relay(self),name:"cozzy")
         let size = desktop ? Self.desktopSize : Self.mobileSize
         let v = WKWebView(frame:CGRect(origin:CGPoint(x:Self.edge,y:Self.edge),size:size),configuration:c)
+        if desktop {
+            v.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+        }
         v.navigationDelegate = self; v.uiDelegate = self
         v.isOpaque = false
         v.backgroundColor = UIColor(white:0.07,alpha:1)
@@ -391,6 +394,24 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         guard surfaces[winID] != nil else { return }
         run(winID,"__cozzy.panReset()")
     }
+    func extractDirectMedia(_ winID:Int,completion:@escaping @MainActor ((url:URL,time:Double,paused:Bool)?)->Void) {
+        guard let view = activeView(winID) else { completion(nil); return }
+        view.evaluateJavaScript("window.__cozzy&&window.__cozzy.mediaSource()") { val, _ in
+            guard let json = val as? String,
+                  let data = json.data(using:.utf8),
+                  let obj = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  let src = obj["src"] as? String,
+                  let url = URL(string:src) else {
+                completion(nil); return
+            }
+            let t = obj["time"] as? Double ?? 0
+            let paused = obj["paused"] as? Bool ?? false
+            completion((url,t,paused))
+        }
+    }
+    func pauseMedia(_ winID:Int) {
+        activeView(winID)?.pauseAllMediaPlayback(completionHandler:nil)
+    }
     func scroll(_ winID:Int,_ p:V2,_ d:V2) {
         guard let surf = surfaces[winID] else { return }
         let k = activeKey(winID).flatMap { tabs[$0] }?.view != nil
@@ -540,7 +561,7 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
       };
       let dragTarget = null, panState = null;
       const panBox = () => {
-        const el = (document.querySelector && (document.querySelector('#movie_player, .html5-video-player, video, canvas'))) || document.body;
+        const el = (document.querySelector && document.querySelector('.ytp-webgl-canvas, canvas, .html5-video-container, #movie_player, .html5-video-player, video')) || document.body;
         const r = (el && el.getBoundingClientRect) ? el.getBoundingClientRect() : { left:0, top:0, width:1280, height:720 };
         return { el, r };
       };
@@ -611,32 +632,40 @@ private final class PairView: UIView { override class var layerClass:AnyClass { 
         panDrag(dx,dy) {
           const { el, r } = panBox(); if (!el) return;
           const cx = r.left + r.width * 0.5, cy = r.top + r.height * 0.5;
-          const send = (type, x, y, btns) => {
-            const o = {bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0,buttons:btns};
+          const send = (type, x, y, btns, mx, my) => {
+            const o = {bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0,buttons:btns,which:btns?1:0,movementX:mx,movementY:my};
             const pe = type.replace('mouse','pointer');
             el.dispatchEvent(new PointerEvent(pe,Object.assign({pointerId:1,pointerType:'mouse',isPrimary:true},o)));
             el.dispatchEvent(new MouseEvent(type,o));
           };
           if (!panState || panState.el !== el) {
             panState = { el, x: cx, y: cy };
-            send('mousedown', cx, cy, 1);
+            send('mousedown', cx, cy, 1, 0, 0);
           }
           let nx = panState.x + dx, ny = panState.y + dy;
           if (nx < r.left + 24 || nx > r.left + r.width - 24 || ny < r.top + 24 || ny > r.top + r.height - 24) {
-            send('mouseup', panState.x, panState.y, 0);
+            send('mouseup', panState.x, panState.y, 0, 0, 0);
             panState.x = cx; panState.y = cy;
-            send('mousedown', cx, cy, 1);
+            send('mousedown', cx, cy, 1, 0, 0);
             nx = cx + dx; ny = cy + dy;
           }
           panState.x = nx; panState.y = ny;
-          send('mousemove', nx, ny, 1);
+          send('mousemove', nx, ny, 1, dx, dy);
         },
         panReset() {
           if (!panState) return;
           const { el, x, y } = panState; panState = null;
-          const o = {bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0,buttons:0};
+          const o = {bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:0,buttons:0,which:0};
           el.dispatchEvent(new PointerEvent('pointerup',Object.assign({pointerId:1,pointerType:'mouse',isPrimary:true},o)));
           el.dispatchEvent(new MouseEvent('mouseup',o));
+        },
+        mediaSource() {
+          const v = document.querySelector && document.querySelector('video');
+          if (!v) return null;
+          const sEl = v.querySelector && v.querySelector('source');
+          const src = String(v.currentSrc || v.src || (sEl && sEl.src) || '');
+          if (!src || src.startsWith('blob:') || !/^https?:|^file:/i.test(src)) return null;
+          return JSON.stringify({ src, time: Number(v.currentTime || 0), paused: !!v.paused });
         },
         fullscreen(on) {
           const old = document.getElementById('__cozzy_fs_style');
