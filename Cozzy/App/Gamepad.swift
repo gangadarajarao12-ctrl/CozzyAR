@@ -133,6 +133,9 @@ struct PadEngine {
     }
 
     var aim = V2(0,0)
+    var pointerSpeed:Float = 1
+    var scrollSpeed:Float = 1
+    var invertScroll = false
     var precisionActive = false
     var pcGameMode = false
     var isScrolling:Bool { scrolling }
@@ -284,7 +287,8 @@ struct PadEngine {
         let preHit = desk.best(head.p,preRay)
         let overPCView = preHit.map { desk.wins[$0.index].kind == .pc && $0.part == .view } ?? false
         precisionActive = input.l2 > 0.45 && !overPCView
-        let precMul:Float = precisionActive ? 0.42 : 1.0
+        let spd = min(2.0,max(0.5,pointerSpeed))
+        let precMul:Float = (precisionActive ? 0.42 : 1.0) * spd
 
         var movedPointer = false
         if t1On {
@@ -476,6 +480,8 @@ struct PadEngine {
         scrolling = false
         if grab == nil {
             let rsLen = len(input.rightStick)
+            let sc = min(2.0,max(0.5,scrollSpeed))
+            let sy:Float = invertScroll ? -1 : 1
             let scrollTarget:(id:Int,uv:V2,kind:Kind)? = {
                 if let h = hitInfo, desk.wins[h.index].view != nil {
                     let w = desk.wins[h.index]
@@ -493,14 +499,15 @@ struct PadEngine {
                     scrolling = true
                     lastHoverScrollID = st.id; lastHoverScrollUV = st.uv
                     if st.kind == .web {
-                        // Touchpad 2-finger natural scroll: slide UP (+y) scrolls DOWN (+d.y).
-                        let d = V2(-t2Delta.x * 1.25, t2Delta.y * 1.25)
+                        // Touchpad 2-finger natural scroll: slide UP (+y) scrolls DOWN (+d.y), scaled by user prefs.
+                        let d = V2(-t2Delta.x * 1.25 * sc, t2Delta.y * 1.25 * sc * sy)
                         actions.append(.scroll(st.id,st.uv,d))
                         scrollVel = mix(scrollVel,d * (1.0/max(0.008,dt)) * 0.016,0.5)
                         scrollWinID = st.id; scrollAt = t
                     } else if st.kind == .pc, abs(t2Delta.y) > 0.006, t - pcScrollAt >= 0.075 {
                         pcScrollAt = t
-                        actions.append(.pcScroll(st.id,st.uv,t2Delta.y > 0 ? "down" : "up"))
+                        let down = (t2Delta.y * sy) > 0
+                        actions.append(.pcScroll(st.id,st.uv,down ? "down" : "up"))
                     }
                 } else if rsLen > 0.16 {
                     activeUntil = t + 4.0
@@ -509,13 +516,14 @@ struct PadEngine {
                     let mag = min(1,(rsLen - 0.16) / 0.84)
                     let dir = input.rightStick / rsLen
                     if st.kind == .web {
-                        let d = V2(dir.x, -dir.y) * mag * dt * 1.15
+                        let d = V2(dir.x, -dir.y * sy) * mag * dt * 1.15 * sc
                         actions.append(.scroll(st.id,st.uv,d))
                     } else if st.kind == .pc {
-                        let cadence = Double(0.14 - 0.08 * mag)
+                        let cadence = Double((0.14 - 0.08 * mag) / sc)
                         if abs(dir.y) > 0.25, t - pcScrollAt >= cadence {
                             pcScrollAt = t
-                            actions.append(.pcScroll(st.id,st.uv,dir.y > 0 ? "up" : "down"))
+                            let up = (dir.y * sy) > 0
+                            actions.append(.pcScroll(st.id,st.uv,up ? "up" : "down"))
                         }
                     }
                 }

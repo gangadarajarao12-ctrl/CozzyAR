@@ -161,6 +161,38 @@ func nextMood(_ current:Float) -> Float {
     return 0
 }
 
+/// Persisted user preferences for controls, browser defaults, room ambience, and PC link.
+struct CozzyPrefs: Codable, Equatable {
+    var pointerSpeed: Float = 1.0
+    var scrollSpeed: Float = 1.0
+    var invertScroll = false
+    var haptics = true
+    var sounds = true
+    var desktopBrowser = true
+    var defaultMood: Float = 0
+    var autoPCGamepad = false
+
+    func clamped() -> CozzyPrefs {
+        var p = self
+        p.pointerSpeed = min(2.0,max(0.5,pointerSpeed))
+        p.scrollSpeed = min(2.0,max(0.5,scrollSpeed))
+        p.defaultMood = min(1.0,max(0,defaultMood))
+        return p
+    }
+    static func load() -> CozzyPrefs {
+        if let data = UserDefaults.standard.data(forKey:"cozzy.prefs.v1"),
+           let saved = try? JSONDecoder().decode(CozzyPrefs.self,from:data) {
+            return saved.clamped()
+        }
+        return CozzyPrefs()
+    }
+    static func save(_ prefs:CozzyPrefs) {
+        if let data = try? JSONEncoder().encode(prefs.clamped()) {
+            UserDefaults.standard.set(data,forKey:"cozzy.prefs.v1")
+        }
+    }
+}
+
 /// A browser tab inside a spatial web window.
 struct TabItem: Equatable {
     let id:Int
@@ -274,7 +306,7 @@ func liveWebPool(recent:[Int],openWebIDs:[Int],maxLive:Int = 6) -> Set<Int> {
 /// A button, in metres from the middle of its window.
 struct Spot { var id:String, c:V2, h:V2 }
 struct Area { var c:V2, h:V2 }
-enum Kind { case launcher, web, keyboard, memory, bubbles, pc }
+enum Kind { case launcher, web, keyboard, memory, bubbles, pc, hud }
 
 struct Win {
     enum Part: Equatable { case nothing, glass, bar, view, spot(Int) }
@@ -339,7 +371,7 @@ struct Desk {
     func index(_ id:Int) -> Int? { wins.firstIndex { $0.id == id } }
     subscript(id:Int) -> Win? { index(id).map { wins[$0] } }
     mutating func change(_ id:Int,_ f:(inout Win)->Void) { if let i = index(id) { f(&wins[i]) } }
-    var apps:[Win] { wins.filter { $0.shown && $0.kind != .launcher && $0.kind != .keyboard } }
+    var apps:[Win] { wins.filter { $0.shown && $0.kind != .launcher && $0.kind != .keyboard && $0.kind != .hud } }
 
     static let places:[(Float,Float)] = [
         (0,0),(-0.64,0),(0.64,0),(0,0.48),(-0.64,0.48),(0.64,0.48),

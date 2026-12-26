@@ -84,16 +84,6 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
     float r2 = dot(tangent,tangent);
     float2 uv = tangent*(1.0+r2*(u.warp.x+r2*u.warp.y));
 
-    if (u.flags.x > 0.5) { // Alignment grid, identical to v0.4.
-        float2 cell = abs(fract(uv*6.0+0.5)-0.5);
-        float lines = 1.0-smoothstep(0.003,0.014,min(cell.x,cell.y));
-        float ring = 1.0-smoothstep(0.001,0.004,abs(length(uv)-0.091));
-        float mark = 1.0-smoothstep(0.006,0.009,length(uv));
-        float3 result = mix(float3(0.025,0.065,0.115),float3(0.24,0.51,0.65),lines);
-        result = mix(result,float3(0.57,1.0,0.88),ring);
-        return float4(mix(result,float3(1.0,0.71,0.18),mark)*mask,1.0);
-    }
-
     float px = 25.4/460.0/u.display.w;           // size of one screen pixel in view units
     float shift = eye*u.warp.z;
 
@@ -101,7 +91,16 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
     float2 q = uv+float2(shift/u.warp.w,0);
     float2 c = u.cam.zw+float2(q.x,-q.y)*u.cam.xy;
     float3 color = float3(0.010,0.012,0.018);
-    if (u.flags.z > 0.5) {
+    if (u.flags.x > 0.5) { // Alignment grid, identical to v0.4.
+        float2 cell = abs(fract(uv*6.0+0.5)-0.5);
+        float lines = 1.0-smoothstep(0.003,0.014,min(cell.x,cell.y));
+        float ring = 1.0-smoothstep(0.001,0.004,abs(length(uv)-0.091));
+        float mark = 1.0-smoothstep(0.006,0.009,length(uv));
+        float3 result = mix(float3(0.025,0.065,0.115),float3(0.24,0.51,0.65),lines);
+        result = mix(result,float3(0.57,1.0,0.88),ring);
+        color = mix(result,float3(1.0,0.71,0.18),mark);
+        if (u.mood.z < 0.5) return float4(color*mask,1.0);
+    } else if (u.flags.z > 0.5) {
         int vrMode = int(u.flags.z+0.5);
         if (vrMode == 1) {
             float2 eyeUV = clamp(uv*0.5+0.5,0.0,1.0);
@@ -147,7 +146,7 @@ fragment float4 headset(Vary in [[stage_in]],constant Uniforms &u [[buffer(0)]],
     float3 from = float3(shift,0,0);
 
     // Bubbles.
-    for (int i=0;i<int(u.mood.w);i++) {
+    if (u.flags.x < 0.5) for (int i=0;i<int(u.mood.w);i++) {
         float3 ray = normalize(dir), o = from-u.orb[i].at.xyz;
         float r = u.orb[i].at.w, h = dot(o,ray), k = h*h-dot(o,o)+r*r;
         if (k <= 0.0 || h >= 0.0) continue;

@@ -233,6 +233,19 @@ import UIKit
         }
     }
 
+    static let toastHalf = V2(0.30,0.032)
+    static func drawToast(_ text:String) -> CGContext? {
+        paint(toastHalf) { b in
+            let r = CGRect(x:6,y:6,width:CGFloat(b.ctx.width)-12,height:CGFloat(b.ctx.height)-12)
+            UIColor(red:0.06,green:0.08,blue:0.12,alpha:0.86).setFill()
+            UIBezierPath(roundedRect:r,cornerRadius:r.height/2).fill()
+            UIColor(white:1,alpha:0.22).setStroke()
+            let edge = UIBezierPath(roundedRect:r.insetBy(dx:1.5,dy:1.5),cornerRadius:r.height/2)
+            edge.lineWidth = 2.5; edge.stroke()
+            b.text(text,0.022,.semibold,0.98,in:r.insetBy(dx:24,dy:0))
+        }
+    }
+
     static func drawPc(_ title:String,cinema:Bool,gameMode:Bool,vrMode:Bool = false,vrDim:VRDimension = .off) -> CGContext? {
         paint(screenHalf) { b in
             let icons = ["apps":"square.grid.2x2.fill","up":"chevron.up","down":"chevron.down","right":"contextualmenu.and.cursorarrow","type":"keyboard","cinema":vrMode ? "view.3d" : "tv","close":"xmark"]
@@ -243,7 +256,7 @@ import UIKit
                 } else if s.id == "vr360" {
                     let active = vrMode || vrDim != .off
                     b.pill(s,color:active ? UIColor(red:0.18,green:0.56,blue:0.96,alpha:0.90) : UIColor(white:1,alpha:0.13))
-                    b.text(vrDim != .off ? vrDim.label : "360°",0.0145,.bold,active ? 1 : 0.88,in:b.box(s))
+                    b.text(vrDim != .off ? vrDim.label : (vrMode ? "360° VR" : "360°"),0.0145,.bold,active ? 1 : 0.88,in:b.box(s))
                 } else if let i = icons[s.id] {
                     b.button(s,i,on:(s.id == "cinema" && (cinema || vrMode)))
                 }
@@ -255,9 +268,9 @@ import UIKit
 
     static func drawPcHelp(_ lines:[String]) -> CGContext? {
         paint(screenView.h) { b in
-            UIColor(white:0.06,alpha:1).setFill(); b.ctx.fill(CGRect(x:0,y:0,width:b.ctx.width,height:b.ctx.height))
-            b.icon("qrcode.viewfinder",0.080,at:b.at(V2(0,0.105)))
-            for (i,l) in lines.enumerated() { b.text(l,i == 0 ? 0.034 : 0.025,i == 0 ? .bold : .medium,i == 0 ? 1 : 0.85,y:0.015-0.048*Float(i)) }
+            UIColor(red:0.05,green:0.07,blue:0.11,alpha:1).setFill(); b.ctx.fill(CGRect(x:0,y:0,width:b.ctx.width,height:b.ctx.height))
+            b.icon("qrcode.viewfinder",0.078,at:b.at(V2(0,0.105)))
+            for (i,l) in lines.enumerated() { b.text(l,i == 0 ? 0.032 : 0.023,i == 0 ? .bold : .medium,i == 0 ? 1 : 0.86,y:0.018-0.046*Float(i)) }
         }
     }
 

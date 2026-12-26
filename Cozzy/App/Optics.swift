@@ -43,9 +43,20 @@ struct Viewer: Codable {
         return SIMD4(width,height,radius,focal)
     }
     var warp: SIMD2<Float> { SIMD2(0.34 * strength,0.55 * strength) }
+
+    mutating func clamp() {
+        separation = min(76,max(54,separation))
+        focal = min(60,max(35,focal))
+        strength = min(1.4,max(0,strength))
+        inset = min(6,max(0,inset))
+        leftX = min(8,max(-8,leftX))
+        leftY = min(8,max(-8,leftY))
+        rightX = min(8,max(-8,rightX))
+        rightY = min(8,max(-8,rightY))
+    }
 }
 
-struct Lens: Codable {
+struct Lens: Codable, Equatable {
     var viewer = Viewer()
     var twoHands = false
     var ipd: Float = 63
@@ -56,10 +67,39 @@ struct Lens: Codable {
     var mesh = false
     var darken: Float = 0.22
     var distance: Float = 1.85
-    /// Read only. The new app never rewrites the saved eye settings.
+
+    mutating func clamp() {
+        viewer.clamp()
+        ipd = min(75,max(55,ipd))
+        scale = min(1.5,max(0.6,scale))
+        darken = min(1,max(0,darken))
+        distance = min(3.5,max(0.8,distance))
+    }
+
+    mutating func nudge(sepDelta:Float = 0,focalDelta:Float = 0,warpDelta:Float = 0) {
+        clamp()
+        viewer.separation += sepDelta
+        viewer.focal += focalDelta
+        viewer.strength += warpDelta
+        clamp()
+    }
+
     static func load() -> Lens {
         if let data = UserDefaults.standard.data(forKey:"optics.v2"),
-           let saved = try? JSONDecoder().decode(Lens.self,from:data) { return saved }
+           var saved = try? JSONDecoder().decode(Lens.self,from:data) {
+            saved.clamp()
+            return saved
+        }
         return Lens()
     }
+
+    static func save(_ lens:Lens) {
+        var clean = lens
+        clean.clamp()
+        if let data = try? JSONEncoder().encode(clean) {
+            UserDefaults.standard.set(data,forKey:"optics.v2")
+        }
+    }
 }
+
+extension Viewer: Equatable {}

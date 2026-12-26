@@ -445,4 +445,46 @@ s.stepOnce(PadInput(connected:true,isDualShock:true,leftStick:V2(0.7,-0.3),a:tru
 check(s.pad.pcGameMode && s.actions.contains { if case .pcPad(let p) = $0 { return p.a && p.leftStick.x > 0.6 }; return false },
       "SteamVR immersive mode allows Share+Options 0.8s toggle into Xbox Gamepad Mode for PC VR games")
 
+// 12. Lens calibration persistence, clamping & live D-pad grid nudge + CozzyPrefs wiring.
+var customLens = Lens()
+customLens.viewer.separation = 99   // clamps to 76
+customLens.viewer.focal = 20        // clamps to 35
+customLens.viewer.strength = 2.5    // clamps to 1.4
+customLens.viewer.leftX = -15       // clamps to -8
+customLens.ipd = 90                 // clamps to 75
+customLens.stereo = false
+Lens.save(customLens)
+let loadedLens = Lens.load()
+check(abs(loadedLens.viewer.separation - 76) < 0.01 && abs(loadedLens.viewer.focal - 35) < 0.01
+      && abs(loadedLens.viewer.strength - 1.4) < 0.01 && abs(loadedLens.viewer.leftX + 8) < 0.01
+      && abs(loadedLens.ipd - 75) < 0.01 && !loadedLens.stereo,
+      "Lens.save clamps optics to safe hardware ranges and persists optics.v2 cleanly")
+customLens.nudge(sepDelta: -2.0, focalDelta: 3.0, warpDelta: -0.1)
+check(abs(customLens.viewer.separation - 74) < 0.01 && abs(customLens.viewer.focal - 38) < 0.01
+      && abs(customLens.viewer.strength - 1.3) < 0.01,"Lens.nudge adjusts live optical alignment smoothly inside clamps")
+Lens.save(Lens())
+
+var customPrefs = CozzyPrefs(pointerSpeed: 2.8, scrollSpeed: 0.2, invertScroll: true, haptics: false, sounds: false, desktopBrowser: false, defaultMood: 0.55, autoPCGamepad: true)
+CozzyPrefs.save(customPrefs)
+let loadedPrefs = CozzyPrefs.load()
+check(abs(loadedPrefs.pointerSpeed - 2.0) < 0.01 && abs(loadedPrefs.scrollSpeed - 0.5) < 0.01
+      && loadedPrefs.invertScroll && !loadedPrefs.haptics && !loadedPrefs.sounds
+      && !loadedPrefs.desktopBrowser && abs(loadedPrefs.defaultMood - 0.55) < 0.01 && loadedPrefs.autoPCGamepad,
+      "CozzyPrefs clamps, saves and reloads all user preferences cleanly")
+CozzyPrefs.save(CozzyPrefs())
+
+// PadEngine respects pointerSpeed, scrollSpeed and invertScroll preferences end-to-end.
+var ps1 = Sim(); ps1.place()
+ps1.run(0.25) { _ in var p = PadInput(connected:true,isDualShock:true); p.leftStick = V2(0.8,0); return p }
+let fastAim = ps1.pad.aim.x
+var ps2 = Sim(); ps2.place(); ps2.pad.pointerSpeed = 1.6
+ps2.run(0.25) { _ in var p = PadInput(connected:true,isDualShock:true); p.leftStick = V2(0.8,0); return p }
+check(ps2.pad.aim.x > fastAim * 1.35,"PadEngine pointerSpeed setting scales aiming cleanly")
+
+var ss = Sim(); let sw = ss.web(); ss.pad.aim = ss.aimAt(sw,V2(0.1,-0.05))
+ss.pad.scrollSpeed = 1.5; ss.pad.invertScroll = true; ss.actions = []
+ss.run(0.05) { _ in var p = PadInput(connected:true,isDualShock:true); p.rightStick = V2(0,-0.8); return p }
+check(ss.actions.contains { if case .scroll(let sid,_,let d) = $0 { return sid == sw && d.y < -0.01 }; return false },
+      "PadEngine scrollSpeed and invertScroll reverse & scale Right Stick scrolling cleanly")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

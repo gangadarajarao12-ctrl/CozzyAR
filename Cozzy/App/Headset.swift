@@ -14,6 +14,7 @@ import SwiftUI
     private nonisolated let qr = QREye()
     private let arQueue = DispatchQueue(label:"cozzy.room",qos:.userInteractive)
     private var lens = Lens.load()
+    private var prefs = CozzyPrefs.load()
     private var desk = Desk(dock:Faces.dock)
     private var padEngine = PadEngine()
     private var anchors:[Int:ARAnchor] = [:]
@@ -31,7 +32,7 @@ import SwiftUI
     private var bubbles = Bubbles(), memory = Memory(), memoryCount = 0
     private var typed = "", typingInto:Int?, address = false, keyLayer = 0, keyShifted = false
     private let pc = PCLink()
-    private var pcStatus = "", pcFrame:CVPixelBuffer?, pcOn = false, pcTries = 0.0
+    private var pcStatus = "", pcFrame:CVPixelBuffer?, pcOn = false, pcTries = 0.0, pcAutoPadApplied = false
     private let vrPlayer = VRVideoPlayer()
     private var vrDim:VRDimension = .off, vrOrigin = Pose(), vrSourceWebID:Int? = nil, initialVRURL:URL? = nil
     private var prevHeadPose:Pose?
@@ -39,6 +40,7 @@ import SwiftUI
     // Controller & ambient state.
     private var lastHoverID = -1, lastHoverSpot = -1, lastGrabID:Int? = nil, lastPCPadSent = 0.0, lastPCPadKey = ""
     private var lastPadConnected:Bool? = nil, lastPadLabel = ""
+    private var prevGridPad = PadInput()
     private var clockText = "", clockAt = -100.0
     private let clockFmt:DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm a"; return f }()
 
@@ -47,6 +49,7 @@ import SwiftUI
         self.initialVRURL = vrURL
         renderer = Renderer()
         super.init()
+        applyPrefs()
         ar.delegate = self
         ar.delegateQueue = arQueue
         web.wantsKeys = { [weak self] id in self?.keys(for:id,address:false) }
@@ -89,6 +92,9 @@ import SwiftUI
         guard !running else { return }
         running = true
         lastPicture = CACurrentMediaTime()
+        lens = Lens.load()
+        prefs = CozzyPrefs.load()
+        applyPrefs()
         UIApplication.shared.isIdleTimerDisabled = true
         if mode == .live { runCamera(fresh:false) }
         Report.shared.note("resumed")
@@ -102,17 +108,26 @@ import SwiftUI
         qr.reset()
         if pcOn { pc.sendGamepadReset(); pc.setRelayPaused(false) }
         vrPlayer.stop()
-        web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil
+        web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil; pcAutoPadApplied = false
         UIApplication.shared.isIdleTimerDisabled = false
         Report.shared.end()
     }
+    private func applyPrefs() {
+        padEngine.pointerSpeed = prefs.pointerSpeed
+        padEngine.scrollSpeed = prefs.scrollSpeed
+        padEngine.invertScroll = prefs.invertScroll
+    }
     private func fresh() {
+        lens = Lens.load()
+        prefs = CozzyPrefs.load()
         if pcOn { pc.sendGamepadReset(); pc.setRelayPaused(false) }
         vrPlayer.stop()
         vrDim = .off; vrSourceWebID = nil
-        web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil; prevHeadPose = nil; qr.code = nil
-        desk = Desk(dock:Faces.dock); padEngine = PadEngine(); anchors = [:]; painted = [:]; pictures = [:]
-        bubbles.stop(); typingInto = nil
+        web.closeAll(); pc.stop(); pcOn = false; pcFrame = nil; pcAutoPadApplied = false; prevHeadPose = nil; qr.code = nil
+        desk = Desk(dock:Faces.dock); desk.dimGoal = initialVRURL == nil ? prefs.defaultMood : 0
+        padEngine = PadEngine(); applyPrefs()
+        anchors = [:]; painted = [:]; pictures = [:]
+        bubbles.stop(); typingInto = nil; prevGridPad = PadInput()
         qr.reset()
         if let vrURL = initialVRURL {
             vrOrigin = horizontalPose(head)
@@ -120,6 +135,8 @@ import SwiftUI
             vrDim = .sphere360
             desk.showDock(false,head:head)
             say("360° VR Sphere · R1: 360°/3D/180° · △ Recenter · ○ Exit",3.5)
+        } else if mode == .grid {
+            say("Check Lenses · D-Pad: Sep & Focus · L1/R1: Warp · ✕/○ Save",4.0)
         }
     }
     private func runCamera(fresh:Bool) {
@@ -217,6 +234,14 @@ import SwiftUI
 
         Report.shared.doing("gamepad")
         let btPad = PadHost.shared.sample()
+        if mode == .grid {
+            stepGridCalibration(btPad,now:now)
+            let gridSheets = now < messageUntil ? [toastSheet()] : []
+            let u = scene(view,now)
+            if view.presentsWithTransaction != false { view.presentsWithTransaction = false }
+            _ = renderer.render(view,u,gridSheets,[],.none,together:false)
+            return
+        }
         let allowPCRelay = !padEngine.pcGameMode
         let pcPadFresh = (allowPCRelay && pcOn && now - pc.pcPadAt < 0.8) ? pc.pcPad : nil
         let padInput = btPad.connected ? btPad : (pcPadFresh ?? btPad)
@@ -277,11 +302,17 @@ import SwiftUI
         Report.shared.frame("room \(tracking), windows \(desk.apps.count), heat \(heat), \(padTag)")
     }
 
-    private func click() { bump.impactOccurred(); AudioServicesPlaySystemSound(1104) }
+    private func click() {
+        if prefs.haptics { bump.impactOccurred() }
+        if prefs.sounds { AudioServicesPlaySystemSound(1104) }
+    }
+    private func buzz(_ intensity:CGFloat = 0.55) {
+        if prefs.haptics { bump.impactOccurred(intensity:intensity) }
+    }
     private func pop() {
         let boost = min(1,0.75+0.08*Float(bubbles.streak))
-        bump.impactOccurred(intensity:CGFloat(boost))
-        AudioServicesPlaySystemSound(bubbles.streak >= 3 ? 1307 : 1306)
+        if prefs.haptics { bump.impactOccurred(intensity:CGFloat(boost)) }
+        if prefs.sounds { AudioServicesPlaySystemSound(bubbles.streak >= 3 ? 1307 : 1306) }
     }
     private func statusBar(_ now:Double) -> String {
         if now-clockAt >= 15 {
@@ -335,9 +366,9 @@ import SwiftUI
             if desk[id]?.kind == .pc { pc.command(cmd,at:p) }
         case .grabbed(let id):
             lastGrabID = id
-            bump.impactOccurred(intensity:0.55)
+            buzz(0.55)
         case .placed(let id):
-            if lastGrabID == id { bump.impactOccurred(intensity:0.35); lastGrabID = nil }
+            if lastGrabID == id { buzz(0.35); lastGrabID = nil }
             pin(id)
         case .shoot(let ray):
             if bubbles.shoot(head.p,ray,at:now) { pop() }
@@ -416,7 +447,7 @@ import SwiftUI
             click()
             desk.dimGoal = nextMood(desk.dimGoal)
         case .togglePCGameMode:
-            bump.impactOccurred(intensity:0.80)
+            buzz(0.80)
             pc.setRelayPaused(padEngine.pcGameMode)
             if !padEngine.pcGameMode { pc.sendGamepadReset() }
             say(padEngine.pcGameMode ? "PC Gamepad Mode ON · Hold Share+Options to return" : "PC Mouse Mode",2.5)
@@ -457,9 +488,10 @@ import SwiftUI
                 }
             case "newtab":
                 let site = web.site(id) ?? .browser
+                let useDesk = desk[id]?.tabs?.current?.desktop ?? prefs.desktopBrowser
                 var newID:Int?
-                desk.change(id) { newID = $0.tabs?.add(title:site.rawValue.capitalized,desktop:true) }
-                if let newID { web.addTab(winID:id,tabID:newID,site,desktop:true) }
+                desk.change(id) { newID = $0.tabs?.add(title:site.rawValue.capitalized,desktop:useDesk) }
+                if let newID { web.addTab(winID:id,tabID:newID,site,desktop:useDesk) }
             case "newwin":
                 launch((web.site(id) ?? .browser).rawValue)
             case "closetab":
@@ -534,7 +566,7 @@ import SwiftUI
                     desk.cinema(id,head:head); pin(id)
                 }
             default:
-                padEngine.pcGameMode = false
+                padEngine.pcGameMode = false; pcAutoPadApplied = false
                 vrDim = .off
                 pc.sendGamepadReset()
                 pc.setRelayPaused(false)
@@ -623,8 +655,11 @@ import SwiftUI
         default:
             guard let site = Web.Site(rawValue:app) else { return }
             guard let id = desk.open(.web,half:Faces.screenHalf,spots:Faces.web,view:Faces.screenView,head:head) else { full(); return }
+            if !prefs.desktopBrowser {
+                desk.change(id) { $0.tabs = TabDeck(firstTitle:"Loading",desktop:false) }
+            }
             pin(id)
-            web.open(id,tabID:desk[id]?.tabs?.current?.id ?? 1,site,desktop:true)
+            web.open(id,tabID:desk[id]?.tabs?.current?.id ?? 1,site,desktop:prefs.desktopBrowser)
         }
         desk.showDock(false,head:head)
     }
@@ -697,15 +732,65 @@ import SwiftUI
         if pcHolding, now-pcHoldSent > 0.20 { pcHoldSent = now; pc.command("move",at:pcHoldAt) }
         if let f = pc.consume() {
             let firstVR = pc.vr && pcFrame == nil
+            let firstDesktop = !pc.vr && pcFrame == nil
             pcFrame = f; pcStatus = pc.vr ? "SteamVR" : "My PC"
             if firstVR {
                 vrDim = .steamVR
                 vrOrigin = horizontalPose(head)
                 desk.showDock(false,head:head)
                 say("SteamVR 360° Mode · Hold Share+Opt = Xbox Pad · Options = Apps",3.2)
+            } else if firstDesktop && prefs.autoPCGamepad && !pcAutoPadApplied {
+                pcAutoPadApplied = true
+                padEngine.pcGameMode = true
+                pc.setRelayPaused(true)
+                say("PC Gamepad Mode ON · Hold Share+Options to toggle",2.8)
             }
         }
-        if now-pc.last > 6 { pc.stop(); pcOn = false; if vrSourceWebID == nil && !vrPlayer.hasVideo { vrDim = .off }; pcHolding = false; pcFrame = nil; pcStatus = "The PC stopped answering."; findPC() }
+        if now-pc.last > 6 { pc.stop(); pcOn = false; pcAutoPadApplied = false; if vrSourceWebID == nil && !vrPlayer.hasVideo { vrDim = .off }; pcHolding = false; pcFrame = nil; pcStatus = "The PC stopped answering."; findPC() }
+    }
+
+    private func stepGridCalibration(_ pad:PadInput,now:Double) {
+        if !pad.connected { prevGridPad = pad; return }
+        var changed = false
+        let dl = pad.dpad.x < -0.5 && prevGridPad.dpad.x >= -0.5
+        let dr = pad.dpad.x > 0.5 && prevGridPad.dpad.x <= 0.5
+        let du = pad.dpad.y > 0.5 && prevGridPad.dpad.y <= 0.5
+        let dd = pad.dpad.y < -0.5 && prevGridPad.dpad.y >= -0.5
+        let l1 = pad.l1 && !prevGridPad.l1
+        let r1 = pad.r1 && !prevGridPad.r1
+        let yBtn = pad.y && !prevGridPad.y
+        let exitBtn = (pad.a && !prevGridPad.a) || (pad.b && !prevGridPad.b)
+        prevGridPad = pad
+        if dl { lens.nudge(sepDelta:-0.5); changed = true }
+        if dr { lens.nudge(sepDelta:0.5); changed = true }
+        if du { lens.nudge(focalDelta:1); changed = true }
+        if dd { lens.nudge(focalDelta:-1); changed = true }
+        if l1 { lens.nudge(warpDelta:-0.05); changed = true }
+        if r1 { lens.nudge(warpDelta:0.05); changed = true }
+        if yBtn { lens = Lens(); changed = true }
+        if changed {
+            buzz(0.45)
+            Lens.save(lens)
+            say(String(format:"Sep %.1f mm · Focus %.0f mm · Warp %.2f×",lens.viewer.separation,lens.viewer.focal,lens.viewer.strength),3.2)
+        }
+        if exitBtn {
+            click()
+            Lens.save(lens)
+            DispatchQueue.main.async { [weak self] in self?.onExit?() }
+        }
+    }
+
+    private func toastSheet() -> Sheet {
+        let label = paint(-99,"toast|\(message)") { Faces.drawToast(message) }
+        var d = PanelData()
+        d.pc = SIMD4(0,-0.25,-0.95,0.96)
+        d.px = SIMD4(1,0,0,Faces.toastHalf.x)
+        d.py = SIMD4(0,1,0,Faces.toastHalf.y)
+        d.pn = SIMD4(0,0,1,0.030)
+        d.spot = SIMD4(0,10,0.01,0.01)
+        d.bar = SIMD4(0,10,0.001,0.001)
+        d.look = SIMD4(1,0,1,0)
+        return Sheet(data:d,label:label,media:nil)
     }
 
     // Drawing.
@@ -752,9 +837,9 @@ import SwiftUI
         }.sorted { len($0.pose.p-head.p) > len($1.pose.p-head.p) }
         if let top = order.last, top.hover > 0.5, (top.id != lastHoverID || top.lit != lastHoverSpot) {
             lastHoverID = top.id; lastHoverSpot = top.lit
-            bump.impactOccurred(intensity:0.32)
+            buzz(0.32)
         } else if order.allSatisfy({ $0.hover < 0.2 }) { lastHoverID = -1; lastHoverSpot = -1 }
-        return order.suffix(12).map { w in
+        var out = order.suffix(12).map { w in
             var d = PanelData(), label:MTLTexture?, media:MTLTexture?, content:Float = 0
             switch w.kind {
             case .launcher:
@@ -785,7 +870,7 @@ import SwiftUI
                 else {
                     let key = pcStatus.hashValue
                     if pictures[w.id]?.key != key {
-                        let lines = ["Look at the code on your PC","Open Start-PC.cmd in the Cozzy PC folder","Use the same Wi-Fi. A cable or 5 GHz is best",pcStatus]
+                        let lines = ["Connect your Windows PC","1. Run Start-PC.cmd in Cozzy PC folder","2. Pick [1] Desktop/Games or [2] SteamVR","3. Look at the QR code on monitor",pcStatus].filter { !$0.isEmpty }
                         pictures[w.id] = (key,Faces.drawPcHelp(lines).flatMap { renderer?.upload($0) })
                     }
                     media = pictures[w.id]?.texture
@@ -799,6 +884,7 @@ import SwiftUI
                 label = paint(w.id,"\(bubbles.playing)|\(bubbles.score)|\(left)|\(bubbles.best)|\(bubbles.streak)|\(bubbles.bestStreak)") { Faces.drawGames(playing:bubbles.playing,score:bubbles.score,left:left,best:bubbles.best,streak:bubbles.streak,bestStreak:bubbles.bestStreak) }
             case .memory:
                 label = paint(w.id,"\(memoryCount)|\(memory.open)|\(memory.done.sorted())|\(memory.moves)") { Faces.drawMemory(memory) }
+            case .hud: break
             }
             if w.kind == .web && w.vr360 && portal {
                 d.pc = SIMD4(0,0,-1,w.alpha)
@@ -823,6 +909,10 @@ import SwiftUI
             d.bar = SIMD4(w.barAt.x*k,w.barAt.y*k,Win.barHalf.x*k,Win.barHalf.y*k)
             return Sheet(data:d,label:label,media:media)
         }
+        if now < messageUntil && !message.isEmpty && !desk.wins[0].shown && out.count < 12 {
+            out.append(toastSheet())
+        }
+        return out
     }
     private func picture(_ image:CGImage) -> MTLTexture? {
         guard let c = Renderer.canvas(min(1536,image.width),min(864,image.height)) else { return nil }
