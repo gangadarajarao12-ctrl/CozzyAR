@@ -35,25 +35,31 @@ final class PCLink: NSObject, URLSessionDelegate, @unchecked Sendable {
     private(set) var control = false, vr = false
     private(set) var pcPad: PadInput?
     private(set) var pcPadAt = 0.0
+    private var pendingGamepadToggle = false
+    func consumeToggleGamepad() -> Bool {
+        guard pendingGamepadToggle else { return false }
+        pendingGamepadToggle = false
+        return true
+    }
     func key(_ label:String) {
-        guard control else { return }
+        guard control || vr else { return }
         task?.send(.string("key:"+label)) { _ in }
     }
     func command(_ name:String,at p:SIMD2<Float>) {
-        guard control, (0...1).contains(p.x), (0...1).contains(p.y) else { return }
+        guard control || vr, (0...1).contains(p.x), (0...1).contains(p.y) else { return }
         task?.send(.string("\(name):\(Int(p.x*65535)):\(Int(p.y*65535))")) { _ in }
     }
     func hover(_ p:SIMD2<Float>) { command("hover",at:p) }
     func sendGamepad(_ input:PadInput) {
-        guard control else { return }
+        guard control || vr else { return }
         task?.send(.string(input.encodeForPC())) { _ in }
     }
     func sendGamepadReset() {
-        guard control else { return }
+        guard control || vr else { return }
         task?.send(.string("pad:0,0,0,0,0,0,0")) { _ in }
     }
     func setRelayPaused(_ paused:Bool) {
-        guard control else { return }
+        guard control || vr else { return }
         task?.send(.string(paused ? "relay:pause" : "relay:resume")) { _ in }
     }
     func sendPose(_ pose:Pose,origin:V3 = V3(0,0,0)) {
@@ -124,6 +130,12 @@ final class PCLink: NSObject, URLSessionDelegate, @unchecked Sendable {
                         self.receive(ws)
                         return
                     }
+                    if msg == "CMD:TOGGLE_GAMEPAD" {
+                        self.pendingGamepadToggle = true
+                        self.last = CACurrentMediaTime()
+                        self.receive(ws)
+                        return
+                    }
                 }
                 if case .success(.data(let packet)) = result, let frames = AudioPacket.frames(packet) {
                     if !self.soundError {
@@ -177,6 +189,7 @@ final class PCLink: NSObject, URLSessionDelegate, @unchecked Sendable {
         vr = false
         pcPad = nil
         pcPadAt = 0
+        pendingGamepadToggle = false
     }
 }
 

@@ -687,6 +687,12 @@ import SwiftUI
     }
     private func streamPC(_ now:Double) {
         guard pcOn else { return }
+        if pc.consumeToggleGamepad() && padEngine.pcGameMode {
+            padEngine.pcGameMode = false
+            pc.sendGamepadReset()
+            pc.setRelayPaused(false)
+            say("PC Mouse Mode",2.0)
+        }
         if pc.vr { pc.sendPose(head,origin:pcOrigin) }
         if pcHolding, now-pcHoldSent > 0.20 { pcHoldSent = now; pc.command("move",at:pcHoldAt) }
         if let f = pc.consume() {
@@ -696,7 +702,7 @@ import SwiftUI
                 vrDim = .steamVR
                 vrOrigin = horizontalPose(head)
                 desk.showDock(false,head:head)
-                say("SteamVR 360° Mode · Press Options for Apps",3.0)
+                say("SteamVR 360° Mode · Hold Share+Opt = Xbox Pad · Options = Apps",3.2)
             }
         }
         if now-pc.last > 6 { pc.stop(); pcOn = false; if vrSourceWebID == nil && !vrPlayer.hasVideo { vrDim = .off }; pcHolding = false; pcFrame = nil; pcStatus = "The PC stopped answering."; findPC() }

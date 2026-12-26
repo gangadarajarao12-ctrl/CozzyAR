@@ -434,4 +434,15 @@ s.stepOnce(PadInput(connected:true,isDualShock:true,r1:true),vrImmersive:true)
 s.stepOnce(PadInput(connected:true,isDualShock:true,dpad:V2(1,0)),vrImmersive:true)
 check(s.actions.contains(.vrCycleMode) && s.actions.contains(.vrSeek(10)),"vrImmersive maps R1 to VR projection cycling and D-pad right to +10s seek")
 
+// Immersive SteamVR keeps Share+Options (0.8s) Xbox Gamepad Mode toggle alive for seated/gamepad VR games.
+s = Sim(); s.place(); s.desk.showDock(false,head:s.head)
+_ = s.desk.open(.pc,half:V2(0.38,0.26),spots:[],view:Area(c:V2(0,-0.02),h:V2(0.36,0.2025)),head:s.head)
+s.run(0.2); s.actions = []
+for _ in 0..<54 { s.stepOnce(PadInput(connected:true,isDualShock:true,menu:true,options:true),vrImmersive:true) }
+s.stepOnce(PadInput(connected:true,isDualShock:true),vrImmersive:true)
+s.actions = []
+s.stepOnce(PadInput(connected:true,isDualShock:true,leftStick:V2(0.7,-0.3),a:true),vrImmersive:true)
+check(s.pad.pcGameMode && s.actions.contains { if case .pcPad(let p) = $0 { return p.a && p.leftStick.x > 0.6 }; return false },
+      "SteamVR immersive mode allows Share+Options 0.8s toggle into Xbox Gamepad Mode for PC VR games")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

@@ -1,6 +1,6 @@
 """Foreground, one-client desktop or SteamVR session for Cozzy AR."""
 import queue, struct
-import argparse, datetime as dt, io, ipaddress, secrets, ssl, tempfile, threading, time
+import argparse, ctypes, datetime as dt, io, ipaddress, json, mmap, os, secrets, ssl, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -83,7 +83,7 @@ def selected(monitors,number):
     if not 1<=number<len(monitors): raise ValueError("Display unavailable")
     return monitors[number]
 
-def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1, ipd=63, expected=None, relay_pad=True):
+def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1, ipd=63, expected=None, relay_pad=True, vr_ctl=None):
     busy = threading.Lock()
     def stream(ws):
         try:
@@ -100,7 +100,7 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
             def safe_send(payload):
                 with send_lock:
                     ws.send(payload)
-            thread = inputs = pad_thread = None
+            thread = inputs = pad_thread = ctl_vr = None
             try:
                 if mode in ("CONTROL","VR"): safe_send(mode+"5")
                 if mock is not None:
@@ -121,22 +121,36 @@ def receiver(token, stop, test=False, sound=False, mode="", mock=None, monitor=1
                 if sound:
                     thread = threading.Thread(target=share_sound,args=(ws,ended,safe_send),daemon=True)
                     thread.start()
-                if relay_pad and mode == "CONTROL":
-                    import ds4
-                    pad_thread = threading.Thread(target=ds4.pump_ds4,args=(ws,ended,stop,safe_send,relay_paused),daemon=True)
-                    pad_thread.start()
                 if mode=="VR":
                     import stereo
-                    stereo.run_vr(ws,ended,stop,jpg,ipd,send_fn=safe_send)
+                    if vr_ctl is not None:
+                        ctl_vr = vr_ctl
+                    elif sys.platform == "win32":
+                        from controls import Controls, ViGEmGamepad, WindowsInput
+                        u32 = ctypes.windll.user32
+                        rect = {"left": 0, "top": 0, "width": max(1, u32.GetSystemMetrics(0)), "height": max(1, u32.GetSystemMetrics(1))}
+                        ctl_vr = Controls(WindowsInput(rect), gamepad=ViGEmGamepad(eager=True), relay_paused=relay_paused)
+                    try:
+                        stereo.run_vr(ws,ended,stop,jpg,ipd,send_fn=safe_send,on_message=(ctl_vr.handle if ctl_vr else None))
+                    finally:
+                        if ctl_vr is not None:
+                            ctl_vr.release()
                     return
+                pad_drv = None
+                if mode=="CONTROL":
+                    from controls import Controls, ViGEmGamepad, WindowsInput
+                    pad_drv = ViGEmGamepad(eager=True)
+                if relay_pad and mode == "CONTROL":
+                    import ds4
+                    pad_thread = threading.Thread(target=ds4.pump_ds4,args=(ws,ended,stop,safe_send,relay_paused,pad_drv),daemon=True)
+                    pad_thread.start()
                 import mss
                 with mss.mss() as screen:
                     target = selected(screen.monitors,monitor)
                     if target != expected: raise ValueError("Display changed, restart sharing")
                     print(f"Sharing monitor {monitor}. Press Ctrl+C here to stop.")
                     if mode=="CONTROL":
-                        from controls import Controls, ViGEmGamepad, WindowsInput
-                        ctl=Controls(WindowsInput(target),gamepad=ViGEmGamepad(),relay_paused=relay_paused)
+                        ctl=Controls(WindowsInput(target),gamepad=pad_drv,relay_paused=relay_paused)
                         inputs=threading.Thread(target=ctl.pump,args=(ws,ended,stop),daemon=True)
                         inputs.start()
                     deadline = time.monotonic()
@@ -232,13 +246,19 @@ def selftest():
         stereo.NAME=name+"Test"+secrets.token_hex(6)
         try:
             finished=threading.Event()
-            with serve(receiver(token,finished,mode="VR"),host,0,ssl=tls,compression=None) as server:
+            vr_cmds=[]
+            class FakeVRCtl:
+                def handle(self,pkt): vr_cmds.append(pkt)
+                def release(self): vr_cmds.append("release")
+            with serve(receiver(token,finished,mode="VR",vr_ctl=FakeVRCtl()),host,0,ssl=tls,compression=None) as server:
                 t=threading.Thread(target=server.serve_forever,daemon=True)
                 t.start()
                 with connect("wss://127.0.0.1:"+str(server.socket.getsockname()[1]),ssl=client,proxy=None) as ws:
                     ws.send(token)
                     assert ws.recv(timeout=3)=="VR5"
                     ws.send("pose:1,0,0,0,0.02,0,0")
+                    ws.send("pad:0.50,-0.25,0.00,0.00,0.00,0.80,1")
+                    ws.send("key:Esc")
                     with mmap.mmap(-1,stereo.LENGTH,tagname=stereo.NAME) as mapping:
                         for _ in range(100):
                             if mapping[:4]==b"CA05": break
@@ -258,6 +278,7 @@ def selftest():
                 assert finished.wait(2)
                 server.shutdown()
                 t.join(2)
+            assert "pad:0.50,-0.25,0.00,0.00,0.00,0.80,1" in vr_cmds and "key:Esc" in vr_cmds and "release" in vr_cmds, vr_cmds
         finally:
             stereo.NAME=name
         print("PASS VR pose to Windows, stereo JPEG return and disconnect over TLS")
@@ -271,17 +292,109 @@ def choose_mode(choice):
         return "VR"
     raise ValueError("Choose 1 (My PC Desktop) or 2 (SteamVR 360 VR)")
 
+def _shm_live(name, magic, offset_ms=4, limit_ms=1500):
+    if sys.platform != "win32":
+        return False
+    handle = ctypes.windll.kernel32.OpenFileMappingW(0x0004, False, name)
+    if not handle:
+        return False
+    ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        size = max(16, offset_ms + 8)
+        m = mmap.mmap(-1, size, tagname=name, access=mmap.ACCESS_READ)
+        try:
+            if m[:len(magic)] != magic:
+                return False
+            if len(magic) == 4 and offset_ms == 4:
+                stamp = struct.unpack_from("<I", m, offset_ms)[0]
+                now_t = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
+                return ((now_t - stamp) & 0xFFFFFFFF) < limit_ms
+            stamp64 = struct.unpack_from("<Q", m, offset_ms)[0]
+            now64 = ctypes.windll.kernel32.GetTickCount64()
+            return stamp64 > 0 and abs(int(now64) - int(stamp64)) < limit_ms
+        finally:
+            m.close()
+    except Exception:
+        return False
+
+def is_cozzy_vr_live():
+    return _shm_live(r"Local\CozzyStereo05", b"CA05", offset_ms=4, limit_ms=1500)
+
+def is_ds4dualvr_running():
+    return _shm_live(r"Local\DS4DualVRBridge_v1", b"DS4V", offset_ms=16, limit_ms=2000)
+
+def find_steamvr_root():
+    cfg = Path(os.environ.get("LOCALAPPDATA", "")) / "openvr" / "openvrpaths.vrpath"
+    if cfg.is_file():
+        try:
+            for p in json.loads(cfg.read_text(encoding="utf-8")).get("runtime", []):
+                if Path(p).is_dir():
+                    return Path(p)
+        except Exception:
+            pass
+    cand = Path(r"C:\Program Files (x86)\Steam\steamapps\common\SteamVR")
+    return cand if cand.is_dir() else None
+
+def launch_or_restart_steamvr():
+    root = find_steamvr_root()
+    if not root:
+        return False, "SteamVR install folder not found."
+    vrstartup = root / "bin" / "win64" / "vrstartup.exe"
+    if not vrstartup.is_file():
+        return False, f"vrstartup.exe missing in {root}"
+    if sys.platform == "win32":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        for exe in ("vrserver.exe", "vrmonitor.exe"):
+            subprocess.run(["taskkill", "/F", "/IM", exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+        time.sleep(0.6)
+    subprocess.Popen([str(vrstartup)], cwd=str(vrstartup.parent))
+    return True, "Started SteamVR cleanly."
+
 def show_code(text, vr=False):
-    """Shows the pairing line as a picture the headset can read. Kept in memory only."""
+    """Shows the pairing line as a QR window (plus live SteamVR & DS4DualVR launch status in VR mode)."""
     try:
         import base64, tkinter, segno
-        data = io.BytesIO(); segno.make(text,error="l").save(data,kind="png",scale=9,border=4)
-        top = tkinter.Tk(); top.title("Cozzy AR code"); top.configure(bg="white"); top.attributes("-topmost",True)
+        data = io.BytesIO(); segno.make(text,error="l").save(data,kind="png",scale=9 if not vr else 7,border=4)
+        top = tkinter.Tk(); top.title("Cozzy AR -> SteamVR" if vr else "Cozzy AR code")
+        top.configure(bg="#0f141c" if vr else "white"); top.attributes("-topmost",True)
+        if vr:
+            tkinter.Label(top,text="Cozzy AR -> SteamVR VR Mode",bg="#0f141c",fg="#f8fafc",font=("Segoe UI",13,"bold")).pack(padx=16,pady=(12,4))
         picture = tkinter.PhotoImage(data=base64.b64encode(data.getvalue()))
-        tkinter.Label(top,image=picture,bg="white").pack()
-        msg = ("Open My PC in the headset and look at this code.\nThen close this box and launch SteamVR." if vr
-               else "Open My PC in the headset and look at this code.\nClose this window when your screen appears.")
-        tkinter.Label(top,text=msg,bg="white",font=("Segoe UI",14)).pack(pady=(0,18))
+        tkinter.Label(top,image=picture,bg="white",bd=4 if vr else 0).pack(padx=16 if vr else 0,pady=8 if vr else 0)
+        if not vr:
+            msg = "Open My PC in the headset and look at this code.\nClose this window when your screen appears."
+            tkinter.Label(top,text=msg,bg="white",font=("Segoe UI",14)).pack(pady=(0,18))
+            top.mainloop()
+            return
+        lbl_hmd = tkinter.Label(top,text="1. Open Cozzy AR -> My PC -> scan QR.\n2. Wait for 'iPhone Connected' below BEFORE starting SteamVR (avoids Error 108).",
+                                bg="#0f141c",fg="#fbbf24",font=("Segoe UI",9,"bold"),justify="center")
+        lbl_hmd.pack(padx=16,pady=(0,6))
+        lbl_ds4 = tkinter.Label(top,text="Checking DS4 DualVR motion controllers...",bg="#0f141c",fg="#94a3b8",font=("Segoe UI",9))
+        lbl_ds4.pack(padx=16,pady=(0,8))
+        row = tkinter.Frame(top,bg="#0f141c"); row.pack(pady=(0,12))
+        btn_sv = tkinter.Button(row,text="Launch / Restart SteamVR",bg="#059669",fg="#ffffff",relief="flat",
+                                font=("Segoe UI",10,"bold"),padx=12,pady=6,state="disabled",command=launch_or_restart_steamvr)
+        btn_sv.pack(side="left",padx=6)
+        ds4_bat = Path(r"D:\antigravity\DS4DualVR\run_app.bat")
+        if ds4_bat.is_file():
+            tkinter.Button(row,text="Open DS4DualVR (Motion Hands)",bg="#2563eb",fg="#ffffff",relief="flat",
+                           font=("Segoe UI",10,"bold"),padx=12,pady=6,
+                           command=lambda: subprocess.Popen(["cmd","/c","start","",str(ds4_bat)],cwd=str(ds4_bat.parent))).pack(side="left",padx=6)
+        seen_live = False
+        def _poll():
+            nonlocal seen_live
+            if is_cozzy_vr_live():
+                seen_live = True
+                lbl_hmd.config(text="iPhone Cozzy VR CONNECTED! Head pose live -> Click 'Launch / Restart SteamVR'.",fg="#34d399")
+                btn_sv.config(state="normal",bg="#059669")
+            elif seen_live:
+                lbl_hmd.config(text="iPhone pose idle — keep Cozzy AR My PC open.",fg="#38bdf8")
+            if is_ds4dualvr_running():
+                lbl_ds4.config(text="DS4DualVR Motion Controllers: ACTIVE (connect DS4 to PC via USB or BT)",fg="#34d399")
+            else:
+                lbl_ds4.config(text="Motion VR games need DS4DualVR open + DS4 on PC (or Share+Options for Xbox pad)",fg="#94a3b8")
+            top.after(300,_poll)
+        top.after(250,_poll)
         top.mainloop()
     except Exception as exc:
         print(f"Could not show the code ({exc}).")

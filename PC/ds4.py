@@ -19,8 +19,8 @@ _DPAD_MAP = {
 }
 
 
-def parse_ds4_report(data):
-    """Decodes one DualShock 4 USB (0x01) or Bluetooth (0x11) HID report into a Cozzy PAD packet."""
+def decode_ds4_report(data):
+    """Decodes one DualShock 4 USB (0x01) or Bluetooth (0x11) HID report into normalized fields."""
     if not data or len(data) < 10:
         return None
     if data[0] == 0x01:
@@ -69,7 +69,70 @@ def parse_ds4_report(data):
     if b6 & 0x40: bits |= 4096   # L3
     if b6 & 0x80: bits |= 8192   # R3
 
+    return lx, ly, rx, ry, dx, dy, l2, r2, t1x, t1y, t2x, t2y, bits
+
+
+def vigem_bits(dx, dy, bits):
+    """Merges digital D-pad directions with controller button bits for ViGEmGamepad."""
+    out = bits & ~1792  # Strip touch-only flags (256/512/1024) not used by X360
+    if dy > 0:  out |= 16384
+    if dy < 0:  out |= 32768
+    if dx < 0:  out |= 65536
+    if dx > 0:  out |= 131072
+    return out
+
+
+def _format_pad(dec):
+    lx, ly, rx, ry, dx, dy, l2, r2, t1x, t1y, t2x, t2y, bits = dec
     return f"PAD:{lx:.3f},{ly:.3f},{rx:.3f},{ry:.3f},{dx},{dy},{l2:.2f},{r2:.2f},{t1x:.3f},{t1y:.3f},{t2x:.3f},{t2y:.3f},{bits}"
+
+
+def parse_ds4_report(data):
+    """Decodes one DualShock 4 USB (0x01) or Bluetooth (0x11) HID report into a Cozzy PAD packet."""
+    dec = decode_ds4_report(data)
+    return _format_pad(dec) if dec else None
+
+
+class LocalRelayState:
+    """Switches a PC-connected DualShock 4 cleanly between headset relay and direct local ViGEmBus."""
+    def __init__(self):
+        self.chord_since = None
+        self.chord_fired = False
+        self.was_paused = False
+
+    def step(self, data, paused, now, gamepad=None, send_fn=None):
+        dec = decode_ds4_report(data)
+        if not dec:
+            return None
+        lx, ly, rx, ry, dx, dy, l2, r2, _, _, _, _, bits = dec
+        if paused:
+            self.was_paused = True
+            chord = (bits & 192) == 192  # Share (128) + Options (64)
+            if chord:
+                if self.chord_since is None:
+                    self.chord_since = now
+                    self.chord_fired = False
+                elif not self.chord_fired and now - self.chord_since >= 0.80:
+                    self.chord_fired = True
+                    if gamepad is not None:
+                        gamepad.reset()
+                    if send_fn is not None:
+                        send_fn("CMD:TOGGLE_GAMEPAD")
+                    return "local"
+            else:
+                if (bits & 192) == 0:
+                    self.chord_since = None
+                    self.chord_fired = False
+            if gamepad is not None and not self.chord_fired:
+                gamepad.apply(lx, ly, rx, ry, l2, r2, vigem_bits(dx, dy, bits))
+            return "local"
+        if self.was_paused:
+            self.was_paused = False
+            self.chord_since = None
+            self.chord_fired = False
+            if gamepad is not None:
+                gamepad.reset()
+        return _format_pad(dec)
 
 
 def find_ds4_paths():
@@ -168,14 +231,10 @@ def find_ds4_paths():
     return devices
 
 
-def pump_ds4(ws, ended, stop, send_fn=None, paused=None):
-    """Streams USB or Bluetooth DualShock 4 state packets to Cozzy AR cleanly using overlapped HID reads."""
+def pump_ds4(ws, ended, stop, send_fn=None, paused=None, gamepad=None):
+    """Streams USB or Bluetooth DualShock 4 state packets cleanly with hotplug & direct ViGEm Gamepad fallback."""
     if sys.platform != "win32":
         return
-    devices = find_ds4_paths()
-    if not devices:
-        return
-    dev_path, is_bt, in_len = devices[0]
 
     kernel32 = c.windll.kernel32
     class OVERLAPPED(c.Structure):
@@ -198,58 +257,76 @@ def pump_ds4(ws, ended, stop, send_fn=None, paused=None):
     kernel32.CloseHandle.argtypes = [w.HANDLE]
 
     invalid = w.HANDLE(-1).value
-    # FILE_FLAG_OVERLAPPED = 0x40000000 so reads time out cleanly in <= 80 ms on shutdown.
-    h = kernel32.CreateFileW(dev_path, 0x80000000, 3, None, 3, 0x40000000, None)
-    if h == invalid:
-        return
-    ev = kernel32.CreateEventW(None, True, False, None)
-    if not ev:
-        kernel32.CloseHandle(h)
-        return
-
-    print(f"DualShock 4 ({'Bluetooth' if is_bt else 'USB'}) detected: relaying controls to headset.")
     send = send_fn or ws.send
-    buf = (c.c_ubyte * max(64, in_len))()
-    ov = OVERLAPPED()
-    ov.hEvent = ev
-    last_pkt = None
-    last_sent = 0.0
+    relay = LocalRelayState()
+    announced_waiting = False
 
-    try:
-        while not ended.is_set() and not stop.is_set():
-            kernel32.ResetEvent(ev)
-            read = w.DWORD()
-            ok = kernel32.ReadFile(h, buf, len(buf), c.byref(read), c.byref(ov))
-            if not ok:
-                err = kernel32.GetLastError()
-                if err != 997:  # ERROR_IO_PENDING
-                    break
-                while not ended.is_set() and not stop.is_set():
-                    res = kernel32.WaitForSingleObject(ev, 80)
-                    if res == 0:
+    while not ended.is_set() and not stop.is_set():
+        devices = find_ds4_paths()
+        if not devices:
+            if not announced_waiting:
+                announced_waiting = True
+            ended.wait(0.8)
+            continue
+        announced_waiting = False
+        dev_path, is_bt, in_len = devices[0]
+
+        # FILE_FLAG_OVERLAPPED = 0x40000000 so reads time out cleanly in <= 80 ms on shutdown.
+        h = kernel32.CreateFileW(dev_path, 0x80000000, 3, None, 3, 0x40000000, None)
+        if h == invalid:
+            ended.wait(0.8)
+            continue
+        ev = kernel32.CreateEventW(None, True, False, None)
+        if not ev:
+            kernel32.CloseHandle(h)
+            ended.wait(0.8)
+            continue
+
+        print(f"DualShock 4 ({'Bluetooth' if is_bt else 'USB'}) detected: relaying controls to headset / PC Xbox controller.")
+        buf = (c.c_ubyte * max(64, in_len))()
+        ov = OVERLAPPED()
+        ov.hEvent = ev
+        last_pkt = None
+        last_sent = 0.0
+
+        try:
+            while not ended.is_set() and not stop.is_set():
+                kernel32.ResetEvent(ev)
+                read = w.DWORD()
+                ok = kernel32.ReadFile(h, buf, len(buf), c.byref(read), c.byref(ov))
+                if not ok:
+                    err = kernel32.GetLastError()
+                    if err != 997:  # ERROR_IO_PENDING
                         break
-                if ended.is_set() or stop.is_set():
-                    kernel32.CancelIoEx(h, c.byref(ov))
-                    break
-                if not kernel32.GetOverlappedResult(h, c.byref(ov), c.byref(read), False):
-                    break
-            if read.value < 10:
-                continue
-            if paused is not None and paused.is_set():
-                continue
-            pkt = parse_ds4_report(bytes(buf[:read.value]))
-            if not pkt:
-                continue
-            now = time.monotonic()
-            if (pkt != last_pkt and now - last_sent >= 0.014) or (now - last_sent >= 0.25):
-                send(pkt)
-                last_pkt = pkt
-                last_sent = now
-    except Exception:
-        pass
-    finally:
-        kernel32.CloseHandle(ev)
-        kernel32.CloseHandle(h)
+                    while not ended.is_set() and not stop.is_set():
+                        res = kernel32.WaitForSingleObject(ev, 80)
+                        if res == 0:
+                            break
+                    if ended.is_set() or stop.is_set():
+                        kernel32.CancelIoEx(h, c.byref(ov))
+                        break
+                    if not kernel32.GetOverlappedResult(h, c.byref(ov), c.byref(read), False):
+                        break
+                if read.value < 10:
+                    continue
+                now = time.monotonic()
+                is_paused = bool(paused is not None and paused.is_set())
+                res = relay.step(bytes(buf[:read.value]), is_paused, now, gamepad=gamepad, send_fn=send)
+                if not res or res == "local":
+                    continue
+                if (res != last_pkt and now - last_sent >= 0.014) or (now - last_sent >= 0.25):
+                    send(res)
+                    last_pkt = res
+                    last_sent = now
+        except Exception:
+            pass
+        finally:
+            if gamepad is not None and relay.was_paused:
+                gamepad.reset()
+            kernel32.CloseHandle(ev)
+            kernel32.CloseHandle(h)
+        if not ended.is_set() and not stop.is_set():
+            ended.wait(0.5)
 
 
 def test():
@@ -295,4 +372,18 @@ def test():
     assert bt_pkt is not None, "Bluetooth 0x11 DS4 report must decode instead of returning None"
     bt_bits = int(bt_pkt.rsplit(",", 1)[1])
     assert (bt_bits & 2) and (bt_bits & 16) and (bt_bits & 4096) and (bt_bits & 8192), bt_pkt
+
+    # Paused relay (PC Gamepad Mode ON) feeds ViGEmGamepad locally and exits cleanly on 0.8s Share+Options hold.
+    relay_calls, msgs = [], []
+    class FakeLocalPad:
+        def apply(self, lx, ly, rx, ry, l2, r2, bits): relay_calls.append(("apply", round(lx, 2), round(ly, 2), bits))
+        def reset(self): relay_calls.append(("reset",))
+    relay = LocalRelayState()
+    raw_up = bytearray(raw)
+    raw_up[5] = 0x20  # Cross(1) + D-pad N(16384)
+    raw_up[6] = 0x30  # Options(64) + Share(128)
+    assert relay.step(raw_up, paused=True, now=1.0, gamepad=FakeLocalPad(), send_fn=msgs.append) == "local"
+    assert relay_calls[-1] == ("apply", 0.0, -0.0, 1 + 64 + 128 + 16384), relay_calls
+    relay.step(raw_up, paused=True, now=1.85, gamepad=FakeLocalPad(), send_fn=msgs.append)
+    assert msgs == ["CMD:TOGGLE_GAMEPAD"], msgs
     print("PASS ds4 packet encoder and edge cases (USB + Bluetooth 0x11 + L3/R3)")

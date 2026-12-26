@@ -16,4 +16,10 @@ else {
     Write-Host "Private network addresses: $($hostsFound -join ', ')"
     $choice = Read-Host "PC address on your phone's Wi-Fi network"
 }
+$prof = Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object {
+    $a = $_.InterfaceIndex; Get-NetIPAddress -InterfaceIndex $a -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -eq $choice }
+} | Select-Object -First 1
+if ($prof -and $prof.NetworkCategory -eq 'Public') {
+    Write-Host "Notice: Wi-Fi '$($prof.Name)' is set to Public. If iPhone says 'Could not reach PC', click Allow on Windows Firewall or set this Wi-Fi to Private." -ForegroundColor Yellow
+}
 & $python (Join-Path $PSScriptRoot 'companion.py') --bind $choice --monitor $Monitor --game-ipd $GameIPD $(if ($Easy) { '--easy' })

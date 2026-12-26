@@ -1,6 +1,7 @@
 """Input and virtual Xbox 360 gamepad bridge for a paired foreground desktop session."""
 import ctypes as c
 import math
+import sys
 import time
 from ctypes import wintypes as w
 
@@ -74,11 +75,17 @@ def parse(text):
 
 
 class ViGEmGamepad:
-    """Lazy-initialized Virtual Xbox 360 Controller backed by Nefarius ViGEmBus."""
-    def __init__(self):
+    """Virtual Xbox 360 Controller backed by Nefarius ViGEmBus (eagerly connected when requested)."""
+    def __init__(self, eager=False):
         self._pad = None
         self._failed = False
         self._btn_map = None
+        if eager:
+            self._ensure()
+
+    @property
+    def ready(self):
+        return self._pad is not None
 
     def _ensure(self):
         if self._pad is not None:
@@ -289,4 +296,7 @@ def test():
     ctl2.release()
     assert ctl2.sink.log == [(300, 400), "Esc"], ctl2.sink.log
     assert pad_events == [("apply", 0.5, -0.25, 0.6, 0.9, 4113), ("reset",)], pad_events
+    eager_pad = ViGEmGamepad(eager=True)
+    if sys.platform == "win32":
+        assert eager_pad.ready, "ViGEmGamepad(eager=True) must register Xbox 360 slot immediately on start"
     print("PASS PC input bounds, permitted keys, simulated click, drag, hover, shortcuts and virtual gamepad")

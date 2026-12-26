@@ -21,22 +21,40 @@ class Stereo:
         self.seq = 0
         self.last = time.monotonic()
         self.frame = 0
+        self._lock = threading.Lock()
+        self._last_pose = None
+        self._last_pose_at = 0.0
         self.area[:128] = bytes(128)
         struct.pack_into("<I",self.area,40,ipd)
     def publish(self,data):
-        self.seq = (self.seq + 2) & 0xffffffff
-        struct.pack_into("<I",self.area,8,self.seq-1)
-        struct.pack_into("<7f",self.area,12,*data)
-        struct.pack_into("<I",self.area,8,self.seq)
-        struct.pack_into("<I",self.area,4,ctypes.windll.kernel32.GetTickCount() & 0xffffffff)
-        self.area[:4] = b"CA05"
-        self.last = time.monotonic()
-    def receive(self,ws,ended):
+        with self._lock:
+            self.seq = (self.seq + 2) & 0xffffffff
+            struct.pack_into("<I",self.area,8,self.seq-1)
+            struct.pack_into("<7f",self.area,12,*data)
+            struct.pack_into("<I",self.area,8,self.seq)
+            struct.pack_into("<I",self.area,4,ctypes.windll.kernel32.GetTickCount() & 0xffffffff)
+            self.area[:4] = b"CA05"
+            self.last = time.monotonic()
+            self._last_pose = data
+            self._last_pose_at = self.last
+    def keepalive(self):
+        """Refreshes CA05 liveness timestamp during brief app/compositor stalls while WebSocket is live."""
+        with self._lock:
+            if self._last_pose is None or time.monotonic() - self._last_pose_at >= 4.5:
+                return False
+            struct.pack_into("<I",self.area,4,ctypes.windll.kernel32.GetTickCount() & 0xffffffff)
+            self.area[:4] = b"CA05"
+            return True
+    def receive(self,ws,ended,on_message=None):
         try:
             while not ended.is_set():
                 try: packet=ws.recv(timeout=0.15)
                 except TimeoutError:
-                    if time.monotonic()-self.last>3: return
+                    if time.monotonic()-self.last>4.5: return
+                    continue
+                if isinstance(packet,str) and not packet.startswith("pose:") and on_message is not None:
+                    self.last = time.monotonic()
+                    on_message(packet)
                     continue
                 data=pose(packet)
                 if data is None: return
@@ -52,19 +70,25 @@ class Stereo:
         self.frame=stamp
         return Image.frombytes("RGB",(W,H),pixels,"raw",mode)
     def close(self):
-        self.area[:4]=bytes(4)
-        self.area.close()
+        with self._lock:
+            self._last_pose = None
+            self.area[:4]=bytes(4)
+            self.area.close()
 
-def run_vr(ws,ended,stop,jpg,ipd=63,send_fn=None):
+def run_vr(ws,ended,stop,jpg,ipd=63,send_fn=None,on_message=None):
     link=Stereo(ipd)
     send = send_fn or ws.send
-    worker=threading.Thread(target=link.receive,args=(ws,ended),daemon=True)
+    worker=threading.Thread(target=link.receive,args=(ws,ended,on_message),daemon=True)
     worker.start()
     try:
         print("Waiting for the SteamVR driver. Start SteamVR now. Keep this window open.")
         sent=0
+        last_ka=0
         while not ended.is_set() and not stop.is_set():
             t=time.monotonic()
+            if t-last_ka>=0.18:
+                link.keepalive()
+                last_ka=t
             frame=link.read()
             if frame:
                 send(jpg(frame,True))
@@ -89,4 +113,18 @@ def test():
     assert pose("pose:1,0,0,0,0,0,0") == (1,0,0,0,0,0,0)
     for invalid in ["pose:nan,0,0,0,0,0,0","pose:1,0,0,0,4,0,0","pose:0,0,0,0,0,0,0","key:A"]:
         assert pose(invalid) is None
+    sname = NAME + "UnitKeepalive"
+    orig = NAME
+    globals()["NAME"] = sname
+    try:
+        st = Stereo(63)
+        st.publish((1,0,0,0,0,0,0))
+        t1 = struct.unpack_from("<I", st.area, 4)[0]
+        time.sleep(0.05)
+        assert st.keepalive() is True
+        t2 = struct.unpack_from("<I", st.area, 4)[0]
+        assert t2 >= t1 and st.area[:4] == b"CA05"
+        st.close()
+    finally:
+        globals()["NAME"] = orig
     print("PASS quaternion, position and packet validation")
