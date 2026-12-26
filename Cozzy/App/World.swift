@@ -194,8 +194,9 @@ struct WorldEngine {
         playerVel.x += (targetVx - playerVel.x) * accel
         playerVel.z += (targetVz - playerVel.z) * accel
 
-        // 4. Jump, gravity, and R2 glide physics.
-        if jumpEdge && grounded {
+        // 4. Jump, gravity, and R2 glide physics (with downhill slope snapping when walking).
+        let wasGrounded = grounded
+        if jumpEdge && wasGrounded {
             playerVel.y = 8.4
             grounded = false
             events.append(.jumped)
@@ -211,7 +212,8 @@ struct WorldEngine {
         playerPos.z = max(-120, min(120, playerPos.z))
 
         let groundY = Self.floorHeight(x: playerPos.x, z: playerPos.z) + Self.eyeHeight
-        if playerPos.y <= groundY {
+        let snapDist: Float = (wasGrounded && playerVel.y <= 0 && !jumpEdge) ? 0.55 : 0.0
+        if playerPos.y <= groundY + snapDist {
             playerPos.y = groundY
             playerVel.y = 0
             grounded = true
